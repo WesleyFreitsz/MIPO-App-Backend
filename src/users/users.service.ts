@@ -3,12 +3,15 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ILike, MoreThanOrEqual, Repository } from 'typeorm';
 import { User, UserRole } from './entities/user.entity';
 import { UpdateProfileDto } from 'src/auth/dto/update-profile.dto';
+import { AuthenticatedUser } from 'src/auth/authenticated-user.interface';
+import { NotificationsGateway } from 'src/notifications/notifications.gateway';
 import {
   AGE_VERIFICATION_SELF_DECLARED,
   LEGAL_VERSION,
@@ -30,6 +33,7 @@ export class UsersService {
   constructor(
     @InjectRepository(User)
     private usersRepository: Repository<User>,
+    private notificationsGateway: NotificationsGateway,
   ) {}
 
   async findOne(id: string) {
@@ -60,6 +64,7 @@ export class UsersService {
     }
     if (!isAllowedAge(birthDate)) {
       await this.usersRepository.update(id, { banned: true });
+      this.notificationsGateway.disconnectUser(id);
       throw new BadRequestException(
         `O Mipo é permitido apenas para maiores de ${MIN_AGE} anos. Sua conta foi suspensa.`,
       );
@@ -117,12 +122,18 @@ export class UsersService {
     return this.findOne(id);
   }
 
-  async setBanned(adminId: string, id: string, banned: boolean) {
-    if (adminId === id) {
+  async setBanned(actor: AuthenticatedUser, id: string, banned: boolean) {
+    if (actor.userId === id) {
       throw new BadRequestException('Você não pode banir a própria conta.');
     }
-    await this.findOne(id);
+    const target = await this.findOne(id);
+    if (actor.role !== UserRole.ADMIN && target.role !== UserRole.USER) {
+      throw new ForbiddenException(
+        'Só um administrador pode banir alguém da equipe.',
+      );
+    }
     await this.usersRepository.update(id, { banned });
+    if (banned) this.notificationsGateway.disconnectUser(id);
     return this.findOne(id);
   }
 
@@ -132,6 +143,7 @@ export class UsersService {
     }
     await this.findOne(id);
     await this.usersRepository.update(id, { role });
+    this.notificationsGateway.syncStaffRoom(id, role);
     return this.findOne(id);
   }
 

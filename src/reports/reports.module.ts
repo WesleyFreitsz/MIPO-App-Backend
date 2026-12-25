@@ -5,14 +5,15 @@ import { Report } from './entities/report.entity';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { ReportsService } from './reports.service';
 import { Post } from '../posts/entities/post.entity';
-import { User } from '../users/entities/user.entity';
+import { UsersModule } from '../users/users.module';
 import { ChatMessage } from '../chats/entities/chat-message.entity';
 import { ChatMember } from '../chats/entities/chat-member.entity';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Report, Post, User, ChatMessage, ChatMember]),
+    TypeOrmModule.forFeature([Report, Post, ChatMessage, ChatMember]),
     NotificationsModule,
+    UsersModule,
   ],
   controllers: [ReportsController],
   providers: [ReportsService],

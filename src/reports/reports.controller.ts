@@ -53,7 +53,10 @@ export class ReportsController {
 
   @Patch(':id/ban-user')
   @Roles(UserRole.ADMIN, UserRole.MODERATOR)
-  banReportedUser(@Param('id', ParseUUIDPipe) id: string) {
-    return this.reportsService.banReportedUser(id);
+  banReportedUser(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.reportsService.banReportedUser(user, id);
   }
 }
