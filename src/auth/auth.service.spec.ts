@@ -13,6 +13,7 @@ import { AuthService } from './auth.service';
 import { RefreshToken } from './entities/refresh-token.entity';
 import { AccountDataService } from 'src/users/account-data.service';
 import { LEGAL_VERSION } from 'src/legal/legal.constants';
+import { NotificationsGateway } from 'src/notifications/notifications.gateway';
 
 const hashCode = (code: string) =>
   createHash('sha256').update(code).digest('hex');
@@ -52,6 +53,7 @@ describe('AuthService', () => {
       jwtService as unknown as JwtService,
       mailService as unknown as MailService,
       {} as AccountDataService,
+      {} as NotificationsGateway,
     );
   });
 

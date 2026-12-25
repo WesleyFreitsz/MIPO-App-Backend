@@ -7,7 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { FindOptionsSelect, IsNull, Raw, Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
@@ -30,6 +30,7 @@ import {
   MIN_AGE,
   isAllowedAge,
 } from 'src/legal/legal.constants';
+import { NotificationsGateway } from 'src/notifications/notifications.gateway';
 
 const RECOVERY_CODE_TTL_MS = 2 * 60 * 1000;
 const MAX_RECOVERY_ATTEMPTS = 5;
@@ -49,6 +50,7 @@ export class AuthService {
     private jwtService: JwtService,
     private mailService: MailService, // Injetando o serviço de e-mail
     private accountDataService: AccountDataService,
+    private notificationsGateway: NotificationsGateway,
   ) {}
 
   // --- REGISTRO ---
@@ -65,10 +67,7 @@ export class AuthService {
     }
     const login = dto.login.trim();
     const isEmail = login.includes('@');
-    const existingUser = await this.usersRepository.findOne({
-      where: isEmail ? { email: login } : { phoneNumber: login },
-      select: { id: true },
-    });
+    const existingUser = await this.findByLogin(login, { id: true });
 
     if (existingUser) throw new ConflictException('Usuário já existe.');
 
@@ -80,7 +79,7 @@ export class AuthService {
       ageVerificationMethod: AGE_VERIFICATION_SELF_DECLARED,
       termsVersion: LEGAL_VERSION,
       termsAcceptedAt: new Date(),
-      email: isEmail ? login : null,
+      email: isEmail ? login.toLowerCase() : null,
       phoneNumber: !isEmail ? login : null,
     });
 
@@ -90,18 +89,13 @@ export class AuthService {
 
   // --- LOGIN ---
   async login(dto: LoginDto) {
-    const login = dto.login.trim();
-    const isEmail = login.includes('@');
-    const user = await this.usersRepository.findOne({
-      where: isEmail ? { email: login } : { phoneNumber: login },
-      select: {
-        id: true,
-        name: true,
-        role: true,
-        password: true,
-        banned: true,
-        isProfileComplete: true,
-      },
+    const user = await this.findByLogin(dto.login, {
+      id: true,
+      name: true,
+      role: true,
+      password: true,
+      banned: true,
+      isProfileComplete: true,
     });
 
     if (!user || !(await bcrypt.compare(dto.password, user.password))) {
@@ -116,9 +110,11 @@ export class AuthService {
   }
 
   async forgotPassword(email: string) {
-    const user = await this.usersRepository.findOne({
-      where: { email },
-      select: { id: true, name: true, email: true, banned: true },
+    const user = await this.findByLogin(email, {
+      id: true,
+      name: true,
+      email: true,
+      banned: true,
     });
     if (!user || !user.email || user.banned) {
       return { message: FORGOT_PASSWORD_MESSAGE };
@@ -146,14 +142,11 @@ export class AuthService {
 
   // --- RESET DE SENHA ---
   async resetPassword(dto: ResetPasswordDto) {
-    const user = await this.usersRepository.findOne({
-      where: { email: dto.email },
-      select: {
-        id: true,
-        recoveryCode: true,
-        recoveryCodeExpires: true,
-        recoveryAttempts: true,
-      },
+    const user = await this.findByLogin(dto.email, {
+      id: true,
+      recoveryCode: true,
+      recoveryCodeExpires: true,
+      recoveryAttempts: true,
     });
 
     if (
@@ -286,8 +279,36 @@ export class AuthService {
         return media;
       },
     );
+    this.notificationsGateway.disconnectUser(userId);
     await this.accountDataService.deleteOrphanMedia(orphanMedia);
     return { message: 'Conta excluída.' };
+  }
+
+  // Contas antigas podem ter maiúsculas, e até duas que só diferem nelas: a grafia exata vem primeiro.
+  private async findByLogin(login: string, select: FindOptionsSelect<User>) {
+    const typed = login.trim();
+    if (!typed.includes('@')) {
+      return this.usersRepository.findOne({
+        where: { phoneNumber: typed },
+        select,
+      });
+    }
+    const exact = await this.usersRepository.findOne({
+      where: { email: typed },
+      select,
+    });
+    return (
+      exact ??
+      this.usersRepository.findOne({
+        where: {
+          email: Raw((column) => `LOWER(${column}) = :email`, {
+            email: typed.toLowerCase(),
+          }),
+        },
+        select,
+        order: { createdAt: 'ASC' },
+      })
+    );
   }
 
   private async findWithPassword(userId: string) {
