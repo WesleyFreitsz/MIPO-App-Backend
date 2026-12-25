@@ -163,11 +163,13 @@ export class PostsController {
    */
   @Get(':id/comments')
   async getPostComments(
+    @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) postId: string,
     @Query() pagination: PaginationQueryDto,
   ) {
     return this.postsService.getPostComments(
       postId,
+      user.userId,
       pagination.skip,
       pagination.take,
     );

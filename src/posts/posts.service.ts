@@ -14,6 +14,9 @@ import { UpdatePostDto } from './dto/update-post.dto';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { NotificationsService } from '../notifications/notifications.service';
 import { User, UserRole } from '../users/entities/user.entity';
+import { publicUser } from '../users/public-user';
+import { Friendship } from '../friends/entities/friendship.entity';
+import { findBlockedUserIds } from '../friends/blocked-user-ids';
 import { NotificationsGateway } from '../notifications/notifications.gateway'; // Importado para Real-time
 import { extractMentions } from './mentions';
 
@@ -30,6 +33,8 @@ export class PostsService {
     private commentRepository: Repository<PostComment>,
     @InjectRepository(PostLike)
     private likeRepository: Repository<PostLike>,
+    @InjectRepository(Friendship)
+    private friendshipRepository: Repository<Friendship>,
     private notificationsService: NotificationsService,
     private notificationsGateway: NotificationsGateway, // Injetado para emitir eventos de socket
   ) {}
@@ -52,6 +57,7 @@ export class PostsService {
 
   async getFeed(userId: string, skip = 0, take = 20) {
     const [posts, total] = await this.postsWithCountsQuery()
+      .where({ userId: await this.notBlockedFor(userId) })
       .orderBy('post.createdAt', 'DESC')
       .skip(skip)
       .take(take)
@@ -68,6 +74,7 @@ export class PostsService {
   async getUserPosts(authorId: string, viewerId: string, skip = 0, take = 20) {
     const [posts, total] = await this.postsWithCountsQuery()
       .where('post.userId = :authorId', { authorId })
+      .andWhere({ userId: await this.notBlockedFor(viewerId) })
       .orderBy('post.createdAt', 'DESC')
       .skip(skip)
       .take(take)
@@ -82,20 +89,36 @@ export class PostsService {
   }
 
   async getPost(postId: string, userId: string) {
+    const blockedIds = await findBlockedUserIds(
+      this.friendshipRepository,
+      userId,
+    );
     const post = await this.postRepository.findOne({
       where: { id: postId },
       relations: ['user', 'likes', 'comments', 'comments.user'],
     });
 
-    if (!post) {
+    if (!post || blockedIds.has(post.userId)) {
       throw new NotFoundException('Post não encontrado');
     }
 
+    const comments = post.comments.filter(
+      (comment) => !blockedIds.has(comment.userId),
+    );
     return {
       ...post,
-      likeCount: post.likes?.length || 0,
-      commentCount: post.comments?.length || 0,
-      likedByUser: post.likes?.some((like) => like.userId === userId) || false,
+      user: publicUser(post.user),
+      likes: post.likes.map((like) => ({
+        ...like,
+        user: publicUser(like.user),
+      })),
+      comments: comments.map((comment) => ({
+        ...comment,
+        user: publicUser(comment.user),
+      })),
+      likeCount: post.likes.length,
+      commentCount: comments.length,
+      likedByUser: post.likes.some((like) => like.userId === userId),
     };
   }
 
@@ -143,7 +166,7 @@ export class PostsService {
   }
 
   async likePost(postId: string, userId: string) {
-    const post = await this.postRepository.findOne({ where: { id: postId } });
+    const post = await this.findVisiblePost(postId, userId);
 
     if (!post) throw new NotFoundException('Post não encontrado');
 
@@ -220,7 +243,7 @@ export class PostsService {
 
   async commentPost(postId: string, userId: string, dto: CreateCommentDto) {
     assertAllowedContent(dto.content);
-    const post = await this.postRepository.findOne({ where: { id: postId } });
+    const post = await this.findVisiblePost(postId, userId);
     if (!post) throw new NotFoundException('Post não encontrado');
 
     const comment = this.commentRepository.create({
@@ -250,15 +273,24 @@ export class PostsService {
     return comment;
   }
 
-  async getPostComments(postId: string, skip = 0, take = 20) {
+  async getPostComments(postId: string, viewerId: string, skip = 0, take = 20) {
+    const userId = await this.notBlockedFor(viewerId);
     const [comments, total] = await this.commentRepository.findAndCount({
-      where: { postId },
+      where: { postId, userId, post: { userId } },
       relations: ['user'],
       order: { createdAt: 'DESC' },
       skip,
       take,
     });
-    return { data: comments, total, skip, take };
+    return {
+      data: comments.map((comment) => ({
+        ...comment,
+        user: publicUser(comment.user),
+      })),
+      total,
+      skip,
+      take,
+    };
   }
 
   async deleteComment(commentId: string, userId: string) {
@@ -295,6 +327,7 @@ export class PostsService {
         .select(['u.id'])
         .where('LOWER(u.nickname) IN (:...nicknames)', { nicknames })
         .andWhere({ id: Not(authorId), banned: false })
+        .andWhere({ id: await this.notBlockedFor(authorId) })
         .getMany(),
     ]);
     if (!author) return;
@@ -311,6 +344,20 @@ export class PostsService {
         ),
       ),
     );
+  }
+
+  private async notBlockedFor(userId: string) {
+    const blockedIds = await findBlockedUserIds(
+      this.friendshipRepository,
+      userId,
+    );
+    return Not(In([...blockedIds]));
+  }
+
+  private async findVisiblePost(postId: string, viewerId: string) {
+    return this.postRepository.findOne({
+      where: { id: postId, userId: await this.notBlockedFor(viewerId) },
+    });
   }
 
   private postsWithCountsQuery() {
@@ -336,6 +383,7 @@ export class PostsService {
 
     return posts.map((post) => ({
       ...post,
+      user: publicUser(post.user),
       likeCount: post.likeCount ?? 0,
       commentCount: post.commentCount ?? 0,
       likedByUser: likedPostIds.has(post.id),
