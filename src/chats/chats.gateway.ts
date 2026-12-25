@@ -12,16 +12,16 @@ import {
 import { Logger, UsePipes, ValidationPipe } from '@nestjs/common';
 import { Namespace, Socket } from 'socket.io';
 import { Expo } from 'expo-server-sdk';
-import { ChatsService } from './chats.service';
+import { ChatsService, PresentedMessage } from './chats.service';
 import { SocketAuthService } from 'src/auth/socket-auth.service';
 import { NotificationsService } from 'src/notifications/notifications.service';
+import { chatRoom, userRoom } from 'src/common/socket-rooms';
 import {
   ChatRoomDto,
   SocketSendMessageDto,
   SocketTypingDto,
   SocketWatchPresenceDto,
 } from './dto/chat-socket.dto';
-import { ChatMessage } from './entities/chat-message.entity';
 import { Chat, ChatType } from './entities/chat.entity';
 
 interface ChatSocketData {
@@ -35,8 +35,6 @@ function socketUserId(client: Socket): string | undefined {
   return data?.userId;
 }
 
-const chatRoom = (chatId: string) => `chat:${chatId}`;
-const userRoom = (userId: string) => `user:${userId}`;
 const presenceRoom = (userId: string) => `presence:${userId}`;
 
 @UsePipes(
@@ -214,7 +212,7 @@ export class ChatsGateway
   }
 
   publishMessage(
-    message: ChatMessage,
+    message: PresentedMessage,
     memberIds: string[],
     chat: Pick<Chat, 'id' | 'type' | 'name'>,
     clientId?: string,
@@ -228,7 +226,7 @@ export class ChatsGateway
     );
   }
 
-  async publishUpdatedMessage(message: ChatMessage) {
+  async publishUpdatedMessage(message: PresentedMessage) {
     this.server.to(chatRoom(message.chatId)).emit('message:updated', message);
     this.notifyListUpdate(await this.chatsService.getMemberIds(message.chatId));
   }
@@ -247,7 +245,7 @@ export class ChatsGateway
   }
 
   private async pushToAbsentMembers(
-    message: ChatMessage,
+    message: PresentedMessage,
     memberIds: string[],
     chat: Pick<Chat, 'id' | 'type' | 'name'>,
   ) {

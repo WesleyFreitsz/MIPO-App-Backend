@@ -1,6 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import { FindOperator, Repository } from 'typeorm';
 import { Friendship } from 'src/friends/entities/friendship.entity';
+import { NotificationsGateway } from 'src/notifications/notifications.gateway';
 import { User } from 'src/users/entities/user.entity';
 import { ChatsService } from './chats.service';
 import { Chat, ChatType } from './entities/chat.entity';
@@ -54,6 +55,7 @@ describe('ChatsService', () => {
       userRepository as unknown as Repository<User>,
       friendshipRepository as unknown as Repository<Friendship>,
       reactionRepository as unknown as Repository<ChatMessageReaction>,
+      { removeFromChatRoom: jest.fn() } as unknown as NotificationsGateway,
     );
   });
 
