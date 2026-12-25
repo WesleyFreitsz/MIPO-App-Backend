@@ -207,8 +207,8 @@ export class ReportsService {
   }
 
   private async resolve(report: Report, feedback: string) {
-    report.dismissed = true;
-    const saved = await this.reportRepository.save(report);
+    // update e não save: depois de remover o post, o save regravaria o vínculo com ele.
+    await this.reportRepository.update(report.id, { dismissed: true });
     await this.notificationsService.sendToUser(
       report.reporterUser.id,
       'Sua denúncia foi analisada',
@@ -217,6 +217,6 @@ export class ReportsService {
       'ALERT',
       { type: 'general', reportId: report.id },
     );
-    return saved;
+    return { ...report, dismissed: true };
   }
 }

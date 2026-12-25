@@ -373,6 +373,39 @@ describe('API contra Postgres real', () => {
       expect(await isBanned(author)).toBe(false);
     });
 
+    it('remover o post fecha a denúncia e avisa o autor', async () => {
+      const [moderator, reporter, author] = await Promise.all([
+        createUser({ role: UserRole.MODERATOR }),
+        createUser(),
+        createUser(),
+      ]);
+      const post = await createPost(author);
+      const { body: report } = await call(reporter, 'post', '/reports', {
+        reason: 'Ofensa',
+        postId: post.id,
+        reportedUserId: author.id,
+      });
+
+      const { status } = await call(
+        moderator,
+        'patch',
+        `/reports/${report.id}/remove-post`,
+      );
+
+      expect(status).toBe(200);
+      expect(await db.getRepository(Post).existsBy({ id: post.id })).toBe(
+        false,
+      );
+      const pending = await call<WithId[]>(moderator, 'get', '/reports');
+      expect(pending.body.map(({ id }) => id)).not.toContain(report.id);
+      expect(
+        await db.getRepository(Notifications).countBy({
+          user: { id: author.id },
+          title: 'Uma publicação sua foi removida',
+        }),
+      ).toBe(1);
+    });
+
     it('moderador bane jogador, mas não alguém da equipe', async () => {
       const [moderator, admin, reporter, player] = await Promise.all([
         createUser({ role: UserRole.MODERATOR }),
