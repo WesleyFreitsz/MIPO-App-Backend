@@ -29,6 +29,7 @@ describe('AuthService', () => {
     save: jest.Mock;
   };
   let mailService: jest.Mocked<Pick<MailService, 'sendRecoveryCode'>>;
+  let disconnectUser: jest.Mock;
   let service: AuthService;
 
   beforeEach(() => {
@@ -45,6 +46,7 @@ describe('AuthService', () => {
       save: jest.fn(),
     };
     mailService = { sendRecoveryCode: jest.fn() };
+    disconnectUser = jest.fn();
     const jwtService = { sign: jest.fn().mockReturnValue('token') };
 
     service = new AuthService(
@@ -53,7 +55,7 @@ describe('AuthService', () => {
       jwtService as unknown as JwtService,
       mailService as unknown as MailService,
       {} as AccountDataService,
-      {} as NotificationsGateway,
+      { disconnectUser } as unknown as NotificationsGateway,
     );
   });
 
@@ -228,7 +230,7 @@ describe('AuthService', () => {
       expect(usersRepository.update).not.toHaveBeenCalled();
     });
 
-    it('troca a senha com o código certo e limpa o código', async () => {
+    it('troca a senha com o código certo, limpa o código e derruba as sessões abertas', async () => {
       usersRepository.findOne.mockResolvedValue({
         id: 'u1',
         recoveryCode: hashCode('123456'),
@@ -250,6 +252,7 @@ describe('AuthService', () => {
           recoveryAttempts: 0,
         }),
       );
+      expect(disconnectUser).toHaveBeenCalledWith('u1');
     });
   });
 

@@ -182,6 +182,7 @@ export class AuthService {
       recoveryAttempts: 0,
     });
     await this.revokeAllRefreshTokens(user.id);
+    this.notificationsGateway.disconnectUser(user.id);
 
     return { message: 'Senha alterada com sucesso' };
   }
