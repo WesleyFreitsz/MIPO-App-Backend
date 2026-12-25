@@ -9,6 +9,8 @@ import { Cron } from '@nestjs/schedule';
 import { Between, ILike, In, IsNull, Not, Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { User } from 'src/users/entities/user.entity';
+import { PUBLIC_USER_FIELDS } from 'src/users/public-user';
+import { findBlockedUserIds } from 'src/friends/blocked-user-ids';
 import {
   Friendship,
   FriendshipStatus,
@@ -26,13 +28,6 @@ import {
   visitStatsToCsv,
 } from './store-visits.stats';
 import { shouldAnnounceArrival } from './friend-arrival';
-
-const PUBLIC_USER_FIELDS = {
-  id: true,
-  name: true,
-  nickname: true,
-  avatarUrl: true,
-} as const;
 
 const STAFF_SEARCH_LIMIT = 30;
 
@@ -105,7 +100,7 @@ export class StoreVisitsService {
         },
         order: { checkedInAt: 'DESC' },
       }),
-      this.blockedUserIds(viewerId),
+      findBlockedUserIds(this.friendshipRepository, viewerId),
       this.visitRepository.findOne({
         where: { userId: viewerId, checkedOutAt: IsNull() },
         select: { id: true, checkedInAt: true },
@@ -297,7 +292,7 @@ export class StoreVisitsService {
         ],
         select: { userId: true, friendId: true },
       }),
-      this.blockedUserIds(userId),
+      findBlockedUserIds(this.friendshipRepository, userId),
     ]);
     const friendIds = friendships
       .map((row) => (row.userId === userId ? row.friendId : row.userId))
@@ -311,19 +306,6 @@ export class StoreVisitsService {
       'Bora jogar junto? Veja quem está na loja agora.',
       'map-pin',
       { type: 'friend-arrived', friendUserId: userId },
-    );
-  }
-
-  private async blockedUserIds(viewerId: string) {
-    const rows = await this.friendshipRepository.find({
-      where: [
-        { userId: viewerId, status: FriendshipStatus.BLOCKED },
-        { friendId: viewerId, status: FriendshipStatus.BLOCKED },
-      ],
-      select: { userId: true, friendId: true },
-    });
-    return new Set(
-      rows.map((row) => (row.userId === viewerId ? row.friendId : row.userId)),
     );
   }
 

@@ -15,14 +15,9 @@ import { VisitReview } from './entities/visit-review.entity';
 import { OrderReview } from './entities/order-review.entity';
 import { CreateOrderReviewDto, CreateVisitReviewDto } from './dto/review.dto';
 import { aggregateReviewStats, reviewsToCsv } from './reviews.stats';
+import { PUBLIC_USER_FIELDS } from 'src/users/public-user';
 
 const PENDING_WINDOW_MS = 48 * 60 * 60 * 1000;
-const PUBLIC_USER_FIELDS = {
-  id: true,
-  name: true,
-  nickname: true,
-  avatarUrl: true,
-} as const;
 
 @Injectable()
 export class ReviewsService {

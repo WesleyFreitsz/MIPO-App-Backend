@@ -7,6 +7,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { Game } from 'src/games/entities/game.entity';
 import { User, UserRole } from 'src/users/entities/user.entity';
+import { publicUser } from 'src/users/public-user';
 import { NotificationsService } from 'src/notifications/notifications.service';
 import { MonthlyGame } from './entities/monthly-game.entity';
 import {
@@ -24,15 +25,6 @@ import { currentMonthlyPeriod, rankBestScores } from './monthly-games.ranking';
 
 const MAX_GAMES_PER_MONTH = 3;
 const PODIUM_SIZE = 3;
-
-function publicUser(user: User) {
-  return {
-    id: user.id,
-    name: user.name,
-    nickname: user.nickname,
-    avatarUrl: user.avatarUrl,
-  };
-}
 
 @Injectable()
 export class MonthlyGamesService {

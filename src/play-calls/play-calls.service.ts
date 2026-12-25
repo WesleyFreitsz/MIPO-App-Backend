@@ -10,15 +10,14 @@ import { Cron } from '@nestjs/schedule';
 import { In, IsNull, Repository } from 'typeorm';
 import { Game } from 'src/games/entities/game.entity';
 import { GameUserMark } from 'src/games/entities/game-user-mark.entity';
-import {
-  Friendship,
-  FriendshipStatus,
-} from 'src/friends/entities/friendship.entity';
+import { Friendship } from 'src/friends/entities/friendship.entity';
+import { findBlockedUserIds } from 'src/friends/blocked-user-ids';
 import { StoreVisit } from 'src/store-visits/entities/store-visit.entity';
 import { StoreVisitsService } from 'src/store-visits/store-visits.service';
 import { ChatsService } from 'src/chats/chats.service';
 import { NotificationsService } from 'src/notifications/notifications.service';
 import { NotificationsGateway } from 'src/notifications/notifications.gateway';
+import { publicUser } from 'src/users/public-user';
 import {
   PlayCall,
   PlayCallMode,
@@ -33,20 +32,6 @@ import {
 } from './play-calls.rules';
 
 const ACTIVE_STATUSES = [PlayCallStatus.OPEN, PlayCallStatus.FULL];
-
-function publicUser(user: {
-  id: string;
-  name: string;
-  nickname: string | null;
-  avatarUrl: string | null;
-}) {
-  return {
-    id: user.id,
-    name: user.name,
-    nickname: user.nickname,
-    avatarUrl: user.avatarUrl,
-  };
-}
 
 import { assertAllowedContent } from 'src/common/content-filter';
 
@@ -89,7 +74,7 @@ export class PlayCallsService {
             ? { scheduledFor: 'ASC' }
             : { createdAt: 'DESC' },
       }),
-      this.blockedUserIds(viewerId),
+      findBlockedUserIds(this.friendshipRepository, viewerId),
     ]);
     return calls
       .filter((call) => !this.involvesBlocked(call, blocked))
@@ -98,7 +83,12 @@ export class PlayCallsService {
 
   async findOne(viewerId: string, id: string) {
     const call = await this.findCall(id);
-    if (this.involvesBlocked(call, await this.blockedUserIds(viewerId))) {
+    if (
+      this.involvesBlocked(
+        call,
+        await findBlockedUserIds(this.friendshipRepository, viewerId),
+      )
+    ) {
       throw new NotFoundException('Chamado não encontrado.');
     }
     return this.present(call, viewerId);
@@ -173,7 +163,12 @@ export class PlayCallsService {
         'Esse chamado não está aceitando jogadores.',
       );
     }
-    if (this.involvesBlocked(call, await this.blockedUserIds(userId))) {
+    if (
+      this.involvesBlocked(
+        call,
+        await findBlockedUserIds(this.friendshipRepository, userId),
+      )
+    ) {
       throw new ForbiddenException('Você não pode entrar neste chamado.');
     }
     if (
@@ -323,7 +318,7 @@ export class PlayCallsService {
 
     const [present, blocked] = await Promise.all([
       this.usersInStore(candidates),
-      this.blockedUserIds(call.creatorId),
+      findBlockedUserIds(this.friendshipRepository, call.creatorId),
     ]);
     const recipients = candidates.filter(
       (id) => present.has(id) && !blocked.has(id),
@@ -344,19 +339,6 @@ export class PlayCallsService {
       select: { userId: true },
     });
     return new Set(visits.map((v) => v.userId));
-  }
-
-  private async blockedUserIds(viewerId: string) {
-    const rows = await this.friendshipRepository.find({
-      where: [
-        { userId: viewerId, status: FriendshipStatus.BLOCKED },
-        { friendId: viewerId, status: FriendshipStatus.BLOCKED },
-      ],
-      select: { userId: true, friendId: true },
-    });
-    return new Set(
-      rows.map((row) => (row.userId === viewerId ? row.friendId : row.userId)),
-    );
   }
 
   private involvesBlocked(call: PlayCall, blocked: Set<string>) {
