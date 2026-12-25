@@ -611,6 +611,32 @@ describe('API contra Postgres real', () => {
       expect(await seenByAna()).toEqual([null, null]);
     });
 
+    it('duas pessoas topando a mesma partida juntas caem no mesmo chat', async () => {
+      const [creator, ...guests] = await createUsers(4);
+      const { body: playCall } = await call(creator, 'post', '/play-calls', {
+        mode: 'SCHEDULED',
+        title: 'Catan',
+        scheduledFor: new Date(Date.now() + 3_600_000).toISOString(),
+        slotsNeeded: 3,
+      });
+
+      const joined = await Promise.all(
+        guests.map((guest) =>
+          call(guest, 'post', `/play-calls/${playCall.id}/join`),
+        ),
+      );
+
+      expect(joined.map(({ status }) => status)).toEqual([201, 201, 201]);
+      const chats = await db.getRepository(Chat).find({
+        where: { createdByUserId: creator.id },
+        relations: { members: true },
+      });
+      expect(chats).toHaveLength(1);
+      expect(chats[0].members.map(({ userId }) => userId).sort()).toEqual(
+        [creator, ...guests].map(({ id }) => id).sort(),
+      );
+    });
+
     it('falha no meio não deixa grupo nem evento órfão', async () => {
       const creator = await createUser();
       await rejectNewMembership(creator, async () => {

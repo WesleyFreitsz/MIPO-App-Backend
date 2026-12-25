@@ -294,7 +294,15 @@ export class PlayCallsService {
           description: call.note ?? undefined,
         });
         chatId = chat.id;
-        await this.callRepository.update(call.id, { chatId });
+        const linked = await this.callRepository.update(
+          { id: call.id, chatId: IsNull() },
+          { chatId },
+        );
+        if (!linked.affected) {
+          // Outra pessoa entrou junto e o chat dela ficou com o chamado.
+          await this.chatsService.deleteChat(chatId, call.creatorId);
+          chatId = (await this.findCall(call.id)).chatId as string;
+        }
       }
       await this.chatsService.addMembers(chatId, call.creatorId, {
         memberIds: [userId],
