@@ -157,7 +157,14 @@ export class UsersService {
     this.logger.debug(`[PROFILE] Iniciando updateProfile para ID ${id}`);
     assertAllowedContent(dto.name, dto.nickname, dto.bio, dto.city);
 
-    await this.findOne(id);
+    const user = await this.findOne(id);
+    // O app reenvia o avatar atual ao salvar o perfil, então um base64 antigo só passa se não mudou.
+    if (
+      dto.avatarUrl?.startsWith('data:') &&
+      dto.avatarUrl !== user.avatarUrl
+    ) {
+      throw new BadRequestException('Envie a foto pelo upload de avatar.');
+    }
 
     // Verifica nickname único
     if (dto.nickname) {

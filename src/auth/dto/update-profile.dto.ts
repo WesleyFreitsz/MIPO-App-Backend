@@ -35,7 +35,7 @@ export class UpdateProfileDto {
   @IsString()
   @IsOptional()
   @MaxLength(8_000_000)
-  @Matches(/^(https?:\/\/|data:image\/)/, {
+  @Matches(/^(https?:\/\/.{1,2040}$|data:image\/)/, {
     message: 'Avatar inválido',
   })
   avatarUrl?: string;
