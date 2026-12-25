@@ -10,7 +10,7 @@ import request from 'supertest';
 import { DataSource, DeepPartial } from 'typeorm';
 import { AppModule } from 'src/app.module';
 import { ChatMember } from 'src/chats/entities/chat-member.entity';
-import { Chat } from 'src/chats/entities/chat.entity';
+import { Chat, ChatType } from 'src/chats/entities/chat.entity';
 import { AllExceptionsFilter } from 'src/common/filters/all-exceptions.filter';
 import { Event, EventStatus } from 'src/events/entities/event.entity';
 import {
@@ -478,6 +478,137 @@ describe('API contra Postgres real', () => {
       ]);
 
       expect(new Set(responses.map(({ body }) => body.id)).size).toBe(1);
+    });
+
+    it('conversa privada antiga: abre a mais recente e nunca a que tem um terceiro', async () => {
+      const [ana, bruno, caio] = await createUsers(3);
+      const oldChat = async (updatedAt: string, members: User[]) => {
+        const chat = await db.getRepository(Chat).save({
+          type: ChatType.PRIVATE,
+          name: 'antiga',
+          createdByUserId: ana.id,
+        });
+        await db
+          .getRepository(ChatMember)
+          .save(members.map(({ id }) => ({ chatId: chat.id, userId: id })));
+        await db.getRepository(Chat).update(chat.id, {
+          updatedAt: new Date(updatedAt),
+        });
+        return chat;
+      };
+      await oldChat('2026-01-01', [ana, bruno]);
+      const latest = await oldChat('2026-03-01', [ana, bruno]);
+      await oldChat('2026-02-01', [ana, bruno]);
+      await oldChat('2026-04-01', [ana, bruno, caio]);
+
+      const { body } = await call(bruno, 'post', `/chats/private/${ana.id}`);
+
+      expect(body.id).toBe(latest.id);
+    });
+
+    it('quem saiu do grupo ou foi bloqueado não reescreve mensagem antiga', async () => {
+      const [ana, bruno] = await createUsers(2);
+      const { body: group } = await call(ana, 'post', '/chats/group', {
+        name: 'Mesa',
+      });
+      await call(ana, 'post', `/chats/${group.id}/members`, {
+        memberIds: [bruno.id],
+      });
+      const { body: privateChat } = await call(
+        ana,
+        'post',
+        `/chats/private/${bruno.id}`,
+      );
+      const send = async (chatId: string) =>
+        (
+          await call(bruno, 'post', `/chats/${chatId}/messages`, {
+            content: 'oi',
+          })
+        ).body.id;
+      const edit = async (messageId: string) =>
+        (
+          await call(bruno, 'patch', `/chats/messages/${messageId}`, {
+            content: 'recado novo',
+          })
+        ).status;
+      const inGroup = await send(group.id);
+      const inPrivate = await send(privateChat.id);
+      expect([await edit(inGroup), await edit(inPrivate)]).toEqual([200, 200]);
+
+      await call(ana, 'delete', `/chats/${group.id}/members/${bruno.id}`);
+      await block(ana, bruno);
+
+      expect([await edit(inGroup), await edit(inPrivate)]).toEqual([403, 403]);
+      const reaction = await call(
+        bruno,
+        'post',
+        `/chats/messages/${inPrivate}/reactions`,
+        { emoji: '👍' },
+      );
+      expect(reaction.status).toBe(403);
+    });
+
+    it('remover do grupo vale mesmo com vínculo duplicado no banco', async () => {
+      const [ana, bia, caio] = await createUsers(3);
+      const { body: chat } = await call(ana, 'post', '/chats/group', {
+        name: 'Mesa',
+      });
+      await db.query('DROP INDEX "UQ_chat_members_chat_user"');
+      try {
+        const twice = [bia, bia, caio, caio];
+        await db
+          .getRepository(ChatMember)
+          .save(twice.map(({ id }) => ({ chatId: chat.id, userId: id })));
+
+        await call(ana, 'delete', `/chats/${chat.id}/members/${bia.id}`);
+        await call(caio, 'post', `/chats/${chat.id}/leave`);
+      } finally {
+        await db.query(
+          `DELETE FROM chat_members a USING chat_members b
+           WHERE a."chatId" = b."chatId" AND a."userId" = b."userId" AND a.id > b.id`,
+        );
+        await db.query(
+          'CREATE UNIQUE INDEX "UQ_chat_members_chat_user" ON chat_members ("chatId", "userId")',
+        );
+      }
+
+      for (const person of [bia, caio]) {
+        const path = `/chats/${chat.id}/messages`;
+        expect((await call(person, 'get', path)).status).toBe(403);
+      }
+    });
+
+    it('visto por último não vaza nos detalhes do chat', async () => {
+      const [ana, bruno] = await createUsers(2);
+      const { body: chat } = await call(
+        ana,
+        'post',
+        `/chats/private/${bruno.id}`,
+      );
+      await db
+        .getRepository(ChatMember)
+        .update({ userId: bruno.id }, { lastSeenAt: new Date() });
+      const showLastSeen = (value: boolean) =>
+        call(bruno, 'patch', '/users/profile', { showLastSeen: value });
+      const seenByAna = async () => {
+        const details = await call<Chat>(ana, 'get', `/chats/${chat.id}`);
+        const list = await call<{ data: Chat[] }>(ana, 'get', '/chats');
+        return [details.body, list.body.data[0]].map(
+          ({ members }) =>
+            members.find(({ userId }) => userId === bruno.id)!.lastSeenAt,
+        );
+      };
+      expect(await seenByAna()).toEqual([
+        expect.any(String),
+        expect.any(String),
+      ]);
+
+      await showLastSeen(false);
+      expect(await seenByAna()).toEqual([null, null]);
+
+      await showLastSeen(true);
+      await block(bruno, ana);
+      expect(await seenByAna()).toEqual([null, null]);
     });
 
     it('falha no meio não deixa grupo nem evento órfão', async () => {

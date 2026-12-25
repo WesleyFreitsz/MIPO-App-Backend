@@ -153,7 +153,7 @@ Ambos ficam montados no ramo logado do `App.tsx`. Para publicar uma nova versão
 | POST | `/friends/:userId/block` | Bloqueia |
 | GET | `/friends/blocked` | Bloqueados |
 
-**Bloqueio** vale nos dois sentidos e afeta: chat privado (não envia mensagem), presença no chat, lista de quem está na loja, "amigo chegou", histórico de jogos do outro perfil (403), "procuro jogadores" (chamado some e não dá para entrar), feed (posts e comentários somem, curtir ou comentar devolve 404), menções (não notificam) e grupos de chat (quem tem bloqueio com quem está adicionando é ignorado).
+**Bloqueio** vale nos dois sentidos e afeta: chat privado (não envia, não edita e não reage), presença e visto por último no chat, lista de quem está na loja, "amigo chegou", histórico de jogos do outro perfil (403), "procuro jogadores" (chamado some e não dá para entrar), feed (posts e comentários somem, curtir ou comentar devolve 404), menções (não notificam) e grupos de chat (quem tem bloqueio com quem está adicionando é ignorado).
 
 ## 5. Feed social
 
@@ -187,12 +187,13 @@ Ambos ficam montados no ramo logado do `App.tsx`. Para publicar uma nova versão
 |---|---|
 | Histórico | `GET /chats/:id/messages?before=<id da mensagem>&take=30` (cursor por `(createdAt, id)`) |
 | Lidas | Ao abrir/receber com a tela focada: socket `message:mark-read` (ou `POST /chats/:id/mark-as-read`). Emite `message:marked-read`. Não lidas = contagem real após `lastReadAt`. |
-| Editar / apagar | `PATCH` / `DELETE /chats/messages/:id` (só o autor). Emite `message:updated`. |
+| Abrir conversa privada | `POST /chats/private/:userId` devolve a conversa mais recente só entre os dois, ou cria uma. Conversa antiga em que entrou um terceiro fica de fora. |
+| Editar / apagar | `PATCH` / `DELETE /chats/messages/:id` (só o autor). Para editar, ele ainda precisa participar do chat. Emite `message:updated`. |
 | Reações | `POST /chats/messages/:id/reactions {emoji}` (liga/desliga). Emite `message:updated`. |
 | Responder | `replyToId` no envio; a citação aparece na bolha. |
 | Imagem | Upload em `/uploads/chat-content` e envio com `imageUrl` (texto pode ser vazio). |
 | Digitando | socket `typing {chatId, isTyping}` → repassado aos outros da sala. |
-| Online / visto por último | Só em chat **privado**: socket `presence:watch {userId}`. Permitido só se houver chat privado em comum, sem bloqueio, e se o outro não desligou `showLastSeen`. Atualiza com `presence:update`. |
+| Online / visto por último | Só em chat **privado**: socket `presence:watch {userId}`. Permitido só se houver chat privado em comum, sem bloqueio, e se o outro não desligou `showLastSeen`. Atualiza com `presence:update`. `GET /chats` e `GET /chats/:id` devolvem `lastSeenAt` nulo quando há bloqueio ou `showLastSeen` desligado. |
 | Grupos | `POST /chats/group`, membros, admins do grupo, cor e fundo pessoais. |
 
 **Erros comuns:** "Você não é membro deste chat"; "Não é possível enviar mensagens para este usuário." (bloqueio); "Conteúdo não permitido".

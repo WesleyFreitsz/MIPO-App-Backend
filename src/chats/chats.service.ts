@@ -93,6 +93,27 @@ export class ChatsService {
     );
   }
 
+  private async assertCanWrite(
+    chat: Pick<Chat, 'type'>,
+    memberIds: string[],
+    userId: string,
+  ) {
+    if (!memberIds.includes(userId)) {
+      throw new ForbiddenException('Você não é membro deste chat');
+    }
+    if (
+      chat.type === ChatType.PRIVATE &&
+      (await this.isBlockedBetween(
+        userId,
+        memberIds.filter((id) => id !== userId),
+      ))
+    ) {
+      throw new ForbiddenException(
+        'Não é possível enviar mensagens para este usuário.',
+      );
+    }
+  }
+
   private async isBlockedBetween(userId: string, otherUserIds: string[]) {
     if (otherUserIds.length === 0) return false;
     return this.friendshipRepository.exists({
@@ -167,35 +188,42 @@ export class ChatsService {
       },
     );
 
-    return this.getChatDetails(chatId);
+    return this.getChatDetails(chatId, userId);
   }
 
   async getChatDetailsForMember(chatId: string, userId: string) {
     await this.assertMember(chatId, userId);
-    return this.getChatDetails(chatId);
+    return this.getChatDetails(chatId, userId);
   }
 
   /**
    * Obter detalhes de um chat
    */
-  async getChatDetails(chatId: string) {
-    const chat = await this.chatRepository.findOne({
-      where: { id: chatId },
-      relations: ['members', 'members.user'],
-    });
+  private async getChatDetails(chatId: string, viewerId: string) {
+    const [chat, blockedIds] = await Promise.all([
+      this.chatRepository.findOne({
+        where: { id: chatId },
+        relations: ['members', 'members.user'],
+      }),
+      findBlockedUserIds(this.friendshipRepository, viewerId),
+    ]);
 
     if (!chat) {
       throw new NotFoundException('Chat não encontrado');
     }
 
-    return this.presentChat(chat);
+    return this.presentChat(chat, blockedIds);
   }
 
-  private presentChat(chat: Chat) {
+  private presentChat(chat: Chat, blockedIds: Set<string>) {
     return {
       ...chat,
       members: chat.members.map((member) => ({
         ...member,
+        lastSeenAt:
+          member.user.showLastSeen && !blockedIds.has(member.userId)
+            ? member.lastSeenAt
+            : null,
         user: publicUser(member.user),
       })),
     };
@@ -228,14 +256,17 @@ export class ChatsService {
       .take(take)
       .getManyAndCount();
 
-    const unreadByChat = await this.countUnreadByChat(
-      chats.map((chat) => chat.id),
-      userId,
-    );
+    const [unreadByChat, blockedIds] = await Promise.all([
+      this.countUnreadByChat(
+        chats.map((chat) => chat.id),
+        userId,
+      ),
+      findBlockedUserIds(this.friendshipRepository, userId),
+    ]);
 
     const chatsWithDetails = chats.map((chat) => {
       return {
-        ...this.presentChat(chat),
+        ...this.presentChat(chat, blockedIds),
         lastMessage: chat.lastMessage
           ? this.hideDeletedContent(chat.lastMessage)
           : chat.lastMessage,
@@ -329,7 +360,7 @@ export class ChatsService {
         .execute();
     }
 
-    return this.getChatDetails(chatId);
+    return this.getChatDetails(chatId, userId);
   }
 
   /**
@@ -382,15 +413,13 @@ export class ChatsService {
       );
     }
 
-    const member = await this.memberRepository.findOne({
-      where: { chatId, userId: memberId },
+    const removed = await this.memberRepository.delete({
+      chatId,
+      userId: memberId,
     });
-
-    if (!member) {
+    if (!removed.affected) {
       throw new NotFoundException('Membro não encontrado');
     }
-
-    await this.memberRepository.remove(member);
     this.notificationsGateway.removeFromChatRoom(chatId, memberId);
 
     return { message: 'Membro removido com sucesso' };
@@ -423,23 +452,9 @@ export class ChatsService {
     if (!chat) throw new NotFoundException('Chat não encontrado');
 
     const memberIds = members.map((m) => m.userId);
-    if (!memberIds.includes(userId)) {
-      throw new ForbiddenException('Você não é membro deste chat');
-    }
+    await this.assertCanWrite(chat, memberIds, userId);
     if (dto.replyToId && !replyTo) {
       throw new BadRequestException('Mensagem respondida não encontrada');
-    }
-
-    if (
-      chat.type === ChatType.PRIVATE &&
-      (await this.isBlockedBetween(
-        userId,
-        memberIds.filter((id) => id !== userId),
-      ))
-    ) {
-      throw new ForbiddenException(
-        'Não é possível enviar mensagens para este usuário.',
-      );
     }
 
     const alreadySaved = await this.findByClientId(userId, dto.clientId);
@@ -580,7 +595,6 @@ export class ChatsService {
 
         const existingChat = await manager
           .createQueryBuilder(Chat, 'chat')
-          .where('chat.type = :type', { type: ChatType.PRIVATE })
           .innerJoin('chat.members', 'member1', 'member1.userId = :userId', {
             userId,
           })
@@ -590,6 +604,16 @@ export class ChatsService {
             'member2.userId = :targetUserId',
             { targetUserId },
           )
+          .where('chat.type = :type', { type: ChatType.PRIVATE })
+          // Conversas antigas podem ter um terceiro ou estar repetidas.
+          .andWhere(
+            `NOT EXISTS (
+              SELECT 1 FROM chat_members other
+              WHERE other."chatId" = chat.id
+                AND other."userId" NOT IN (:userId, :targetUserId)
+            )`,
+          )
+          .orderBy('chat.updatedAt', 'DESC')
           .getOne();
         if (existingChat) return existingChat.id;
 
@@ -616,7 +640,7 @@ export class ChatsService {
       },
     );
 
-    return this.getChatDetails(chatId);
+    return this.getChatDetails(chatId, userId);
   }
 
   /**
@@ -661,7 +685,7 @@ export class ChatsService {
     if (data.imageUrl !== undefined) chat.imageUrl = data.imageUrl;
 
     await this.chatRepository.save(chat);
-    return this.getChatDetails(chatId);
+    return this.getChatDetails(chatId, userId);
   }
 
   /**
@@ -681,7 +705,7 @@ export class ChatsService {
     const wasAdmin = member.role === ChatMemberRole.ADMIN;
 
     // 2. Remove o membro do chat
-    await this.memberRepository.remove(member);
+    await this.memberRepository.delete({ chatId, userId });
     this.notificationsGateway.removeFromChatRoom(chatId, userId);
 
     // 3. Busca quem sobrou no chat ordenando do mais antigo para o mais novo
@@ -728,6 +752,7 @@ export class ChatsService {
     assertAllowedContent(newText);
     const message = await this.messageRepository.findOne({
       where: { id: messageId },
+      relations: ['chat', 'chat.members'],
     });
     if (!message) throw new NotFoundException('Mensagem não encontrada');
     if (message.userId !== userId) {
@@ -736,6 +761,11 @@ export class ChatsService {
     if (message.isDeleted) {
       throw new BadRequestException('Mensagem apagada não pode ser editada');
     }
+    await this.assertCanWrite(
+      message.chat,
+      message.chat.members.map((member) => member.userId),
+      userId,
+    );
 
     await this.messageRepository.update(messageId, {
       content: newText,
@@ -767,10 +797,14 @@ export class ChatsService {
   async toggleReaction(messageId: string, userId: string, emoji: string) {
     const message = await this.messageRepository.findOne({
       where: { id: messageId },
-      select: { id: true, chatId: true, isDeleted: true },
+      relations: ['chat', 'chat.members'],
     });
     if (!message) throw new NotFoundException('Mensagem não encontrada');
-    await this.assertMember(message.chatId, userId);
+    await this.assertCanWrite(
+      message.chat,
+      message.chat.members.map((member) => member.userId),
+      userId,
+    );
     if (message.isDeleted) {
       throw new BadRequestException('Mensagem apagada não aceita reações');
     }
