@@ -71,7 +71,6 @@ import { LegalModule } from './legal/legal.module';
 import { CommonSecurityModule } from './common/common-security.module';
 import { RetentionModule } from './retention/retention.module';
 import { AppController } from './app.controller';
-import { AppService } from './app.service';
 
 function resolveDatabaseSsl(mode: string | undefined, ca: string | undefined) {
   if (mode === 'false') return false;
@@ -184,6 +183,5 @@ function resolveDatabaseSsl(mode: string | undefined, ca: string | undefined) {
     RetentionModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
 })
 export class AppModule {}
