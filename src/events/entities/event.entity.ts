@@ -64,7 +64,8 @@ export class Event {
   @JoinTable()
   participants: User[];
 
-  @Column({ type: 'simple-array', nullable: true })
+  // update: false porque um save() com o evento lido antes apagaria o check-in de outra pessoa.
+  @Column({ type: 'simple-array', nullable: true, update: false })
   checkedInUserIds: string[];
 
   @Column({ type: 'timestamp', nullable: true })

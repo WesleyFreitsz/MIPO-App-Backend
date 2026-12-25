@@ -24,6 +24,7 @@ import { RejectEventDto } from './dto/reject-event.dto';
 export class EventsController {
   constructor(private readonly eventsService: EventsService) {}
 
+  @UseGuards(JwtAuthGuard)
   @Get()
   async findAll() {
     return this.eventsService.findAllApproved();

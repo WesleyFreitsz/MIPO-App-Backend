@@ -10,7 +10,9 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { Repository, LessThan, Not, Between } from 'typeorm';
 import { Event, EventStatus } from './entities/event.entity';
 import { NotificationsService } from 'src/notifications/notifications.service';
+import { NotificationsGateway } from 'src/notifications/notifications.gateway';
 import { User, UserRole } from 'src/users/entities/user.entity';
+import { publicUser } from 'src/users/public-user';
 import { Chat, ChatType } from 'src/chats/entities/chat.entity';
 import {
   ChatMember,
@@ -24,6 +26,15 @@ import { UpdateEventDto } from './dto/update-event.dto';
 import { dueReminder } from './event-reminders';
 
 const CHECK_IN_WINDOW_MS = 6 * 60 * 60 * 1000;
+const PARTICIPANTS_TABLE = 'event_participants_user';
+
+function presentEvent(event: Event) {
+  return {
+    ...event,
+    creator: publicUser(event.creator),
+    participants: event.participants?.map((person) => publicUser(person)),
+  };
+}
 
 @Injectable()
 export class EventsService {
@@ -40,6 +51,7 @@ export class EventsService {
     private chatMemberRepository: Repository<ChatMember>,
     private achievementsService: AchievementsService,
     private notifService: NotificationsService,
+    private notificationsGateway: NotificationsGateway,
   ) {}
 
   async create(dto: CreateEventDto, reqUser: AuthenticatedUser) {
@@ -51,43 +63,40 @@ export class EventsService {
     const isAdmin = fullUser.role === UserRole.ADMIN;
     const canPublish = isAdmin || fullUser.role === UserRole.MODERATOR;
 
-    // 1. Prepara os dados do evento
-    const newEvent = this.eventRepository.create({
-      title: dto.title,
-      description: dto.description,
-      space: dto.space,
-      customLocation: dto.customLocation ?? null,
-      bannerUrl: dto.bannerUrl ?? null,
-      dateTime: new Date(dto.dateTime),
-      creator: fullUser,
-      status: canPublish ? EventStatus.APPROVED : EventStatus.PENDING,
-      participants: [],
-      checkedInUserIds: [],
-    });
-
-    // 2. Salva o evento
-    const savedEvent = await this.eventRepository.save(newEvent);
-
-    // 3. CRIA O CHAT VINCULADO AO EVENTO
-    const chat = this.chatRepository.create({
-      type: ChatType.EVENT,
-      name: savedEvent.title,
-      imageUrl: savedEvent.bannerUrl,
-      createdByUserId: fullUser.id,
-    });
-    const savedChat = await this.chatRepository.save(chat);
-
-    // 4. Adiciona o Criador como Admin do Chat do Evento
-    const member = this.chatMemberRepository.create({
-      chatId: savedChat.id,
-      userId: fullUser.id,
-      role: ChatMemberRole.ADMIN,
-    });
-    await this.chatMemberRepository.save(member);
-
-    // 5. Salva o chatId de volta no evento
-    savedEvent.chatId = savedChat.id;
-    const result = await this.eventRepository.save(savedEvent);
+    const savedEvent = await this.eventRepository.manager.transaction(
+      async (manager) => {
+        const chat = await manager.save(
+          manager.create(Chat, {
+            type: ChatType.EVENT,
+            name: dto.title,
+            imageUrl: dto.bannerUrl ?? null,
+            createdByUserId: fullUser.id,
+          }),
+        );
+        await manager.save(
+          manager.create(ChatMember, {
+            chatId: chat.id,
+            userId: fullUser.id,
+            role: ChatMemberRole.ADMIN,
+          }),
+        );
+        return manager.save(
+          manager.create(Event, {
+            title: dto.title,
+            description: dto.description,
+            space: dto.space,
+            customLocation: dto.customLocation ?? null,
+            bannerUrl: dto.bannerUrl ?? null,
+            dateTime: new Date(dto.dateTime),
+            creator: fullUser,
+            status: canPublish ? EventStatus.APPROVED : EventStatus.PENDING,
+            participants: [],
+            checkedInUserIds: [],
+            chatId: chat.id,
+          }),
+        );
+      },
+    );
 
     if (savedEvent.status === EventStatus.PENDING) {
       await this.notifService.notifyAdmins(
@@ -99,15 +108,16 @@ export class EventsService {
     } else {
       await this.announceEvent(savedEvent);
     }
-    return result;
+    return presentEvent(savedEvent);
   }
 
   async findAllForAdmin() {
-    return this.eventRepository.find({
+    const events = await this.eventRepository.find({
       where: { status: Not(EventStatus.REPROVED) },
       order: { dateTime: 'ASC' },
       relations: ['creator'],
     });
+    return events.map(presentEvent);
   }
 
   async update(id: string, dto: UpdateEventDto, reqUser: AuthenticatedUser) {
@@ -143,13 +153,12 @@ export class EventsService {
       event.reminder1hSentAt = null;
     }
 
-    return this.eventRepository.save(event);
+    return presentEvent(await this.eventRepository.save(event));
   }
 
   async toggleParticipation(eventId: string, userId: string) {
     const event = await this.eventRepository.findOne({
       where: { id: eventId },
-      relations: ['participants'],
     });
 
     if (!event) throw new NotFoundException('Evento não encontrado');
@@ -159,37 +168,46 @@ export class EventsService {
       );
     }
 
-    const user = await this.userRepository.findOne({ where: { id: userId } });
-    if (!user) throw new NotFoundException('Usuário não encontrado');
+    const { chatId } = event;
+    const left = await this.eventRepository.manager.transaction(
+      async (manager) => {
+        const removed = await manager
+          .createQueryBuilder()
+          .delete()
+          .from(PARTICIPANTS_TABLE)
+          .where({ eventId, userId })
+          .execute();
+        if (removed.affected) {
+          if (chatId) await manager.delete(ChatMember, { chatId, userId });
+          return true;
+        }
 
-    const isParticipating = event.participants.some((p) => p.id === userId);
-
-    if (isParticipating) {
-      event.participants = event.participants.filter((p) => p.id !== userId);
-      if (event.chatId) {
-        await this.chatMemberRepository.delete({
-          chatId: event.chatId,
-          userId,
-        });
-      }
-    } else {
-      event.participants.push(user);
-      if (event.chatId) {
-        const existingMember = await this.chatMemberRepository.findOne({
-          where: { chatId: event.chatId, userId },
-        });
-        if (!existingMember) {
-          const newMember = this.chatMemberRepository.create({
-            chatId: event.chatId,
-            userId: userId,
+        await manager
+          .createQueryBuilder()
+          .insert()
+          .into(PARTICIPANTS_TABLE)
+          .values({ eventId, userId })
+          .orIgnore()
+          .execute();
+        if (chatId && !(await manager.existsBy(ChatMember, { chatId, userId })))
+          await manager.insert(ChatMember, {
+            chatId,
+            userId,
             role: ChatMemberRole.MEMBER,
           });
-          await this.chatMemberRepository.save(newMember);
-        }
-      }
+        return false;
+      },
+    );
+    if (left && chatId) {
+      this.notificationsGateway.removeFromChatRoom(chatId, userId);
     }
 
-    return this.eventRepository.save(event);
+    return presentEvent(
+      await this.eventRepository.findOneOrFail({
+        where: { id: eventId },
+        relations: ['participants'],
+      }),
+    );
   }
 
   async checkIn(eventId: string, userId: string) {
@@ -221,15 +239,21 @@ export class EventsService {
       throw new BadRequestException('O período de check-in já foi encerrado.');
     }
 
-    if (!event.checkedInUserIds) event.checkedInUserIds = [];
-    if (event.checkedInUserIds.includes(userId)) {
-      throw new BadRequestException('Check-in já realizado para este evento.');
-    }
-
-    event.checkedInUserIds.push(userId);
-    await this.eventRepository.save(event);
-
-    await this.userRepository.increment({ id: userId }, 'participation', 1);
+    await this.eventRepository.manager.transaction(async (manager) => {
+      const [, registered] = await manager.query<[unknown[], number]>(
+        `UPDATE event
+         SET "checkedInUserIds" = concat_ws(',', NULLIF("checkedInUserIds", ''), $2::text)
+         WHERE id = $1
+           AND $2::text <> ALL(string_to_array(COALESCE("checkedInUserIds", ''), ','))`,
+        [eventId, userId],
+      );
+      if (!registered) {
+        throw new BadRequestException(
+          'Check-in já realizado para este evento.',
+        );
+      }
+      await manager.increment(User, { id: userId }, 'participation', 1);
+    });
     const user = await this.userRepository.findOne({ where: { id: userId } });
     if (user) {
       // 1. Gatilho por quantidade total acumulada: evento.checkin.X
@@ -264,19 +288,21 @@ export class EventsService {
 
   async findAllApproved() {
     await this.autoUpdateConcludedEvents();
-    return this.eventRepository.find({
+    const events = await this.eventRepository.find({
       where: { status: EventStatus.APPROVED },
       order: { dateTime: 'ASC' },
       relations: ['creator', 'participants'],
     });
+    return events.map(presentEvent);
   }
 
   async findPending() {
-    return this.eventRepository.find({
+    const events = await this.eventRepository.find({
       where: { status: EventStatus.PENDING },
       order: { createdAt: 'DESC' },
       relations: ['creator'],
     });
+    return events.map(presentEvent);
   }
 
   async approve(eventId: string) {
@@ -285,7 +311,7 @@ export class EventsService {
       relations: ['creator'],
     });
     if (!event) throw new NotFoundException('Evento não encontrado');
-    if (event.status === EventStatus.APPROVED) return event;
+    if (event.status === EventStatus.APPROVED) return presentEvent(event);
 
     event.status = EventStatus.APPROVED;
     event.rejectionReason = null;
@@ -302,7 +328,7 @@ export class EventsService {
       );
     }
     await this.announceEvent(event);
-    return event;
+    return presentEvent(event);
   }
 
   private announceEvent(event: Event) {
@@ -414,7 +440,7 @@ export class EventsService {
         { type: 'event', eventId: event.id },
       );
     }
-    return saved;
+    return presentEvent(saved);
   }
 
   async remove(id: string, reqUser: AuthenticatedUser) {
@@ -431,7 +457,7 @@ export class EventsService {
         await this.chatMemberRepository.delete({ chatId: event.chatId });
         await this.chatRepository.delete({ id: event.chatId });
       }
-      return this.eventRepository.remove(event);
+      return presentEvent(await this.eventRepository.remove(event));
     } else {
       if (event.creator.id !== reqUser.userId) {
         throw new ForbiddenException('Não autorizado.');
@@ -448,7 +474,7 @@ export class EventsService {
 
       event.status = EventStatus.REPROVED;
       event.rejectionReason = 'Cancelado pelo organizador.';
-      return this.eventRepository.save(event);
+      return presentEvent(await this.eventRepository.save(event));
     }
   }
 }
