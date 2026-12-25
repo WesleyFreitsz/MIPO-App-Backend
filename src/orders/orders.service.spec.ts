@@ -9,7 +9,7 @@ import { OrdersService } from './orders.service';
 import { MenuItem } from './entities/menu-item.entity';
 import { OrderTab } from './entities/order-tab.entity';
 import { Order, OrderStatus } from './entities/order.entity';
-import { OrderItemKind } from './entities/order-item.entity';
+import { OrderItem, OrderItemKind } from './entities/order-item.entity';
 import { orderTotal } from './orders.rules';
 
 const repoMock = () => ({
@@ -18,6 +18,7 @@ const repoMock = () => ({
   update: jest.fn(),
   save: jest.fn((entity: unknown) => Promise.resolve(entity)),
   create: jest.fn((entity: unknown) => entity),
+  manager: { transaction: jest.fn() },
 });
 
 function uniqueViolation() {
@@ -60,6 +61,21 @@ describe('OrdersService', () => {
     );
   });
 
+  function captureInsertedOrder() {
+    const inserted: Partial<Order> = {};
+    const insert = (_target: unknown, values: Partial<Order> | OrderItem[]) =>
+      Object.assign(
+        inserted,
+        Array.isArray(values) ? { items: values } : values,
+      );
+    orderRepository.manager.transaction.mockImplementation(
+      (run: (manager: { insert: typeof insert }) => unknown) => run({ insert }),
+    );
+    orderRepository.findOne.mockImplementation(() =>
+      Promise.resolve({ ...inserted, status: OrderStatus.PENDING }),
+    );
+  }
+
   it('exige check-in antes de abrir comanda', async () => {
     storeVisits.hasOpenVisit.mockResolvedValue(null);
     await expect(
@@ -98,14 +114,7 @@ describe('OrdersService', () => {
       Object.assign(new MenuItem(), { id: 'm1', name: 'Pastel', price: 9.5 }),
     ]);
     gameRepository.find.mockResolvedValue([{ id: 'g1', name: 'Azul' }]);
-    let savedOrder: Partial<Order> = {};
-    orderRepository.save.mockImplementation((order: unknown) => {
-      savedOrder = { ...(order as Order), id: 'o1' };
-      return Promise.resolve(savedOrder);
-    });
-    orderRepository.findOne.mockImplementation(() =>
-      Promise.resolve({ ...savedOrder, status: OrderStatus.PENDING }),
-    );
+    captureInsertedOrder();
 
     const order = await service.createOrder('u1', {
       items: [
@@ -131,14 +140,7 @@ describe('OrdersService', () => {
       customerName: 'Ana',
     });
     gameRepository.find.mockResolvedValue([{ id: 'g1', name: 'Azul' }]);
-    let savedOrder: Partial<Order> = {};
-    orderRepository.save.mockImplementation((order: unknown) => {
-      savedOrder = { ...(order as Order), id: 'o1' };
-      return Promise.resolve(savedOrder);
-    });
-    orderRepository.findOne.mockImplementation(() =>
-      Promise.resolve({ ...savedOrder, status: OrderStatus.PENDING }),
-    );
+    captureInsertedOrder();
 
     const order = await service.createOrder('u1', {
       items: [

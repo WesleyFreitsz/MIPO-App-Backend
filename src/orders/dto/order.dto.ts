@@ -75,6 +75,12 @@ export class CreateOrderDto {
   @IsString()
   @MaxLength(300)
   note?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(64)
+  clientId?: string;
 }
 
 export class UpdateOrderStatusDto {

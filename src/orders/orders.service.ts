@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Cron } from '@nestjs/schedule';
+import { createHash, randomUUID } from 'crypto';
 import { In, MoreThanOrEqual, Repository } from 'typeorm';
 import { Game } from 'src/games/entities/game.entity';
 import { UserRole } from 'src/users/entities/user.entity';
@@ -43,6 +44,14 @@ import {
 
 const STAFF_FEED_LIMIT = 100;
 const ORDER_RELATIONS = { items: true, tab: true } as const;
+
+// A chave primária já garante a unicidade, sem coluna nem índice novos.
+function orderIdFor(userId: string, clientId: string) {
+  const hash = createHash('sha256')
+    .update(`${userId}:${clientId}`)
+    .digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
 
 @Injectable()
 export class OrdersService {
@@ -135,21 +144,39 @@ export class OrdersService {
   }
 
   async createOrder(userId: string, dto: CreateOrderDto) {
+    const id = dto.clientId ? orderIdFor(userId, dto.clientId) : randomUUID();
+    if (dto.clientId) {
+      const repeated = await this.orderRepository.findOne({
+        where: { id },
+        relations: ORDER_RELATIONS,
+      });
+      if (repeated) return repeated;
+    }
+
     const tab = await this.tabRepository.findOne({
       where: { userId, status: OrderTabStatus.OPEN },
     });
     if (!tab) throw new BadRequestException('Abra uma comanda antes de pedir.');
 
     const items = await this.buildItems(dto);
-    const saved = await this.orderRepository.save(
-      this.orderRepository.create({
-        tabId: tab.id,
-        tableLabel: dto.tableLabel?.trim() || null,
-        note: dto.note?.trim() || null,
-        items,
-      }),
-    );
-    const order = await this.findOrder(saved.id);
+    try {
+      await this.orderRepository.manager.transaction(async (manager) => {
+        await manager.insert(Order, {
+          id,
+          tabId: tab.id,
+          tableLabel: dto.tableLabel?.trim() || null,
+          note: dto.note?.trim() || null,
+        });
+        await manager.insert(
+          OrderItem,
+          items.map((item) => ({ ...item, orderId: id })),
+        );
+      });
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      return this.findOrder(id);
+    }
+    const order = await this.findOrder(id);
 
     this.notificationsGateway.emitToStaff('order:new', order);
     const summary = order.items
