@@ -60,6 +60,8 @@ describe('API contra Postgres real', () => {
       new AllExceptionsFilter(app.get(HttpAdapterHost).httpAdapter),
     );
     db = app.get(DataSource);
+    // synchronize(true) apaga tudo: confirma que é mesmo o banco descartável.
+    expect(db.options).toMatchObject({ url: process.env.TEST_DATABASE_URL });
     await db.synchronize(true);
     await app.listen(0, '127.0.0.1');
     const { port } = app.getHttpServer().address() as AddressInfo;
