@@ -11,7 +11,9 @@ import { ChatMember } from '../chats/entities/chat-member.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CreateReportDto } from './dto/create-report.dto';
 import { Post } from '../posts/entities/post.entity';
-import { User, UserRole } from '../users/entities/user.entity';
+import { UserRole } from '../users/entities/user.entity';
+import { UsersService } from '../users/users.service';
+import { AuthenticatedUser } from '../auth/authenticated-user.interface';
 
 const APPEAL_CONTACT = '[E-MAIL DE PRIVACIDADE]';
 
@@ -28,13 +30,12 @@ export class ReportsService {
     private reportRepository: Repository<Report>,
     @InjectRepository(Post)
     private postRepository: Repository<Post>,
-    @InjectRepository(User)
-    private userRepository: Repository<User>,
     @InjectRepository(ChatMessage)
     private chatMessageRepository: Repository<ChatMessage>,
     @InjectRepository(ChatMember)
     private chatMemberRepository: Repository<ChatMember>,
     private notificationsService: NotificationsService,
+    private usersService: UsersService,
   ) {}
 
   async createReport(reporterUserId: string, data: CreateReportDto) {
@@ -53,6 +54,13 @@ export class ReportsService {
         data.reportedUserId,
         data.chatMessageId,
       );
+    }
+    if (data.postId) {
+      const isAuthor = await this.postRepository.existsBy({
+        id: data.postId,
+        userId: data.reportedUserId,
+      });
+      if (!isAuthor) throw new BadRequestException('Post não encontrado.');
     }
 
     // Usamos o undefined no lugar do null para satisfazer a tipagem DeepPartial do TypeORM
@@ -100,7 +108,8 @@ export class ReportsService {
       throw new BadRequestException('Esta denúncia não tem post vinculado.');
     }
     await this.postRepository.delete(report.post.id);
-    await this.notifyReported(
+    await this.notifyModerated(
+      report.post.userId,
       report,
       'Uma publicação sua foi removida',
       `Ela violou as diretrizes da comunidade (motivo da denúncia: ${report.reason}).`,
@@ -123,7 +132,8 @@ export class ReportsService {
       imageUrl: null,
       isDeleted: true,
     });
-    await this.notifyReported(
+    await this.notifyModerated(
+      report.reportedUser.id,
       report,
       'Uma mensagem sua foi removida',
       `Ela violou as diretrizes da comunidade (motivo da denúncia: ${report.reason}).`,
@@ -134,14 +144,20 @@ export class ReportsService {
     );
   }
 
-  async banReportedUser(id: string) {
+  async banReportedUser(actor: AuthenticatedUser, id: string) {
     const report = await this.findOpen(id);
-    await this.notifyReported(
+    if (report.post && report.post.userId !== report.reportedUser.id) {
+      throw new BadRequestException(
+        'A pessoa denunciada não é a autora do post. Remova o post ou dispense a denúncia.',
+      );
+    }
+    await this.usersService.setBanned(actor, report.reportedUser.id, true);
+    await this.notifyModerated(
+      report.reportedUser.id,
       report,
       'Sua conta foi suspensa',
       'Sua conta violou as diretrizes da comunidade.',
     );
-    await this.userRepository.update(report.reportedUser.id, { banned: true });
     return this.resolve(
       report,
       'O usuário que você denunciou foi banido. Obrigado por ajudar!',
@@ -168,9 +184,14 @@ export class ReportsService {
   }
 
   // ECA Digital art. 30: quem é afetado pela moderação recebe o motivo e um canal de contestação.
-  private notifyReported(report: Report, title: string, reason: string) {
+  private notifyModerated(
+    userId: string,
+    report: Report,
+    title: string,
+    reason: string,
+  ) {
     return this.notificationsService.sendToUser(
-      report.reportedUser.id,
+      userId,
       title,
       `${reason} Se discordar, conteste pelo e-mail ${APPEAL_CONTACT}.`,
       'shield',
@@ -186,8 +207,8 @@ export class ReportsService {
   }
 
   private async resolve(report: Report, feedback: string) {
-    report.dismissed = true;
-    const saved = await this.reportRepository.save(report);
+    // update e não save: depois de remover o post, o save regravaria o vínculo com ele.
+    await this.reportRepository.update(report.id, { dismissed: true });
     await this.notificationsService.sendToUser(
       report.reporterUser.id,
       'Sua denúncia foi analisada',
@@ -196,6 +217,6 @@ export class ReportsService {
       'ALERT',
       { type: 'general', reportId: report.id },
     );
-    return saved;
+    return { ...report, dismissed: true };
   }
 }

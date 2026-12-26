@@ -6,6 +6,7 @@ import { AuthenticatedUser } from 'src/auth/authenticated-user.interface';
 import { Chat } from 'src/chats/entities/chat.entity';
 import { ChatMember } from 'src/chats/entities/chat-member.entity';
 import { NotificationsService } from 'src/notifications/notifications.service';
+import { NotificationsGateway } from 'src/notifications/notifications.gateway';
 import { User, UserRole } from 'src/users/entities/user.entity';
 import { Event, EventStatus } from './entities/event.entity';
 import { EventsService } from './events.service';
@@ -18,20 +19,23 @@ const regularUser: AuthenticatedUser = {
 };
 
 describe('EventsService', () => {
-  let eventRepository: { findOne: jest.Mock; save: jest.Mock };
-  let userRepository: { findOne: jest.Mock; increment: jest.Mock };
+  let eventRepository: {
+    findOne: jest.Mock;
+    save: jest.Mock;
+    manager: { transaction: jest.Mock };
+  };
   let service: EventsService;
 
   beforeEach(() => {
     eventRepository = {
       findOne: jest.fn(),
       save: jest.fn((entity: unknown) => Promise.resolve(entity)),
+      manager: { transaction: jest.fn() },
     };
-    userRepository = { findOne: jest.fn(), increment: jest.fn() };
 
     service = new EventsService(
       eventRepository as unknown as Repository<Event>,
-      userRepository as unknown as Repository<User>,
+      {} as Repository<User>,
       {} as Repository<Chat>,
       { findOne: jest.fn() } as unknown as Repository<Achievement>,
       {} as Repository<ChatMember>,
@@ -40,6 +44,7 @@ describe('EventsService', () => {
         awardToUsers: jest.fn(),
       } as unknown as AchievementsService,
       { broadcast: jest.fn() } as unknown as NotificationsService,
+      {} as NotificationsGateway,
     );
   });
 
@@ -85,7 +90,7 @@ describe('EventsService', () => {
     await expect(service.checkIn('e1', 'creator')).rejects.toThrow(
       ForbiddenException,
     );
-    expect(userRepository.increment).not.toHaveBeenCalled();
+    expect(eventRepository.manager.transaction).not.toHaveBeenCalled();
   });
 
   it('não faz check-in depois que o período acabou', async () => {

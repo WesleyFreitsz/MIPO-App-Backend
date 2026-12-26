@@ -86,8 +86,8 @@ O papel é verificado no backend a cada requisição (`JwtStrategy` relê o usu�
 
 | Método | Rota | Regras |
 |---|---|---|
-| POST | `/auth/register` | `birthDate` obrigatório e idade ≥ 18 (fuso de São Paulo); `acceptTerms: true` e `termsVersion` igual à vigente (`LEGAL_VERSION`); grava `ageVerificationMethod = SELF_DECLARED_BIRTHDATE`, `termsAcceptedAt`. Limite: 5/min por IP. |
-| POST | `/auth/login` | Limite 10/min por IP. Devolve `access_token` (15 min) e `refresh_token` (30 dias). Conta banida não entra. |
+| POST | `/auth/register` | `birthDate` obrigatório e idade ≥ 18 (fuso de São Paulo); `acceptTerms: true` e `termsVersion` igual à vigente (`LEGAL_VERSION`); grava `ageVerificationMethod = SELF_DECLARED_BIRTHDATE`, `termsAcceptedAt`. O e-mail é gravado em minúsculas. Limite: 5/min por IP. |
+| POST | `/auth/login` | Limite 10/min por IP. O e-mail não diferencia maiúsculas (vale também para recuperar a senha); se duas contas antigas só diferem nisso, entra a de grafia exata. Devolve `access_token` (15 min) e `refresh_token` (30 dias). Conta banida não entra. |
 | POST | `/auth/refresh` | Troca o refresh token por um par novo (rotação). Reuso de token já usado derruba **todas** as sessões do usuário. Limite 30/min. |
 | POST | `/auth/logout` | Revoga o refresh token. |
 | POST | `/auth/forgot-password` / `/auth/reset-password` | Código por e-mail; o reset derruba todas as sessões. |
@@ -153,7 +153,7 @@ Ambos ficam montados no ramo logado do `App.tsx`. Para publicar uma nova versão
 | POST | `/friends/:userId/block` | Bloqueia |
 | GET | `/friends/blocked` | Bloqueados |
 
-**Bloqueio** vale nos dois sentidos e afeta: chat privado (não envia mensagem), presença no chat, lista de quem está na loja, "amigo chegou", histórico de jogos do outro perfil (403) e "procuro jogadores" (chamado some e não dá para entrar).
+**Bloqueio** vale nos dois sentidos e afeta: chat privado (não envia, não edita e não reage), presença e visto por último no chat, lista de quem está na loja, "amigo chegou", histórico de jogos do outro perfil (403), "procuro jogadores" (chamado some e não dá para entrar), feed (posts e comentários somem, curtir ou comentar devolve 404), menções (não notificam) e grupos de chat (quem tem bloqueio com quem está adicionando é ignorado).
 
 ## 5. Feed social
 
@@ -187,12 +187,13 @@ Ambos ficam montados no ramo logado do `App.tsx`. Para publicar uma nova versão
 |---|---|
 | Histórico | `GET /chats/:id/messages?before=<id da mensagem>&take=30` (cursor por `(createdAt, id)`) |
 | Lidas | Ao abrir/receber com a tela focada: socket `message:mark-read` (ou `POST /chats/:id/mark-as-read`). Emite `message:marked-read`. Não lidas = contagem real após `lastReadAt`. |
-| Editar / apagar | `PATCH` / `DELETE /chats/messages/:id` (só o autor). Emite `message:updated`. |
+| Abrir conversa privada | `POST /chats/private/:userId` devolve a conversa mais recente só entre os dois, ou cria uma. Conversa antiga em que entrou um terceiro fica de fora. |
+| Editar / apagar | `PATCH` / `DELETE /chats/messages/:id` (só o autor). Para editar, ele ainda precisa participar do chat. Emite `message:updated`. |
 | Reações | `POST /chats/messages/:id/reactions {emoji}` (liga/desliga). Emite `message:updated`. |
 | Responder | `replyToId` no envio; a citação aparece na bolha. |
 | Imagem | Upload em `/uploads/chat-content` e envio com `imageUrl` (texto pode ser vazio). |
 | Digitando | socket `typing {chatId, isTyping}` → repassado aos outros da sala. |
-| Online / visto por último | Só em chat **privado**: socket `presence:watch {userId}`. Permitido só se houver chat privado em comum, sem bloqueio, e se o outro não desligou `showLastSeen`. Atualiza com `presence:update`. |
+| Online / visto por último | Só em chat **privado**: socket `presence:watch {userId}`. Permitido só se houver chat privado em comum, sem bloqueio, e se o outro não desligou `showLastSeen`. Atualiza com `presence:update`. `GET /chats` e `GET /chats/:id` devolvem `lastSeenAt` nulo quando há bloqueio ou `showLastSeen` desligado. |
 | Grupos | `POST /chats/group`, membros, admins do grupo, cor e fundo pessoais. |
 
 **Erros comuns:** "Você não é membro deste chat"; "Não é possível enviar mensagens para este usuário." (bloqueio); "Conteúdo não permitido".
@@ -217,7 +218,7 @@ sequenceDiagram
 
 | Onde no app | Tipo | Corpo de `POST /reports` |
 |---|---|---|
-| Menu do post | `POST` | `{reason, reportedUserId, postId}` |
+| Menu do post | `POST` | `{reason, reportedUserId, postId}`: a pessoa denunciada tem de ser a autora do post, senão 400 |
 | Perfil (`PlayerProfile` → Denunciar) | `USER` | `{reason, reportedUserId, type: 'USER'}` |
 | Toque longo em mensagem de outra pessoa (`ChatDetail`) | `CHAT_MESSAGE` | `{reason, reportedUserId, type: 'CHAT_MESSAGE', chatMessageId}`: só se você participa daquele chat |
 
@@ -226,9 +227,9 @@ sequenceDiagram
 | Ação | Rota | Efeito |
 |---|---|---|
 | Descartar | `PATCH /reports/:id/dismiss` | Fecha a denúncia; avisa o denunciante |
-| Remover post | `PATCH /reports/:id/remove-post` | Apaga o post; avisa denunciante e denunciado |
+| Remover post | `PATCH /reports/:id/remove-post` | Apaga o post; avisa o denunciante e o autor do post |
 | Apagar mensagem | `PATCH /reports/:id/remove-chat-message` | Esvazia a mensagem; avisa os dois |
-| Banir usuário | `PATCH /reports/:id/ban-user` | `banned=true` (sessões param de funcionar); avisa os dois |
+| Banir usuário | `PATCH /reports/:id/ban-user` | `banned=true`, sessões param de funcionar e os sockets abertos caem; avisa os dois. Só ADMIN bane alguém da equipe (moderador recebe 403) |
 
 O **denunciado** recebe o motivo e o canal de contestação (e-mail de privacidade), atendendo ao art. 30 do ECA Digital. Admins e moderadores recebem push a cada denúncia nova.
 
@@ -238,9 +239,10 @@ O **denunciado** recebe o motivo e o canal de contestação (e-mail de privacida
 
 | Etapa | Rota | Regras |
 |---|---|---|
+| Listar | `GET /events` | Exige login. De criador e participantes saem só `id`, `name`, `nickname` e `avatarUrl`. |
 | Sugerir/criar | `POST /events` | USER cria como **pendente** (avisa ADMIN+MODERATOR). ADMIN/MODERATOR publica direto. |
 | Aprovar/recusar | `PATCH /events/:id/approve` · `/reject` | Avisa o criador; evento aprovado gera broadcast. |
-| Confirmar presença | `POST /events/:id/toggle` | Entra/sai da lista de participantes. |
+| Confirmar presença | `POST /events/:id/toggle` | Entra/sai da lista de participantes e do chat do evento. |
 | Check-in no evento | `POST /events/:id/checkin` | Precisa ter confirmado presença; janela de 6 h a partir do início; conta para conquistas `evento.checkin`. |
 | Editar/excluir | `PATCH` / `DELETE /events/:id` | Remarcar a data **reativa** os lembretes. |
 
@@ -347,7 +349,7 @@ sequenceDiagram
 | `GET /menu` (`?dailySpecial=true`) | Itens disponíveis; preços em R$ são **informativos** (cobrança no sistema da loja). |
 | `POST /orders/tabs {customerName, cardNumber}` | Exige check-in ("Faça check-in na loja antes de pedir."). Uma comanda aberta por pessoa (reabrir devolve a mesma); cartão já em outra comanda aberta → 409 "Esse cartão já está em outra comanda aberta. Confira o número." |
 | `GET /orders/tabs/mine` | Comanda aberta, pedidos e **total estimado**. |
-| `POST /orders {items[], tableLabel?, note?}` | Itens: `MENU` (`menuItemId`), `GAME` (`gameId`, preço 0) ou `HELP` (chamado de monitor, preço 0, `gameId` opcional). Nome e preço são gravados no momento do pedido. Sem comanda → 400. |
+| `POST /orders {items[], tableLabel?, note?, clientId?}` | Itens: `MENU` (`menuItemId`), `GAME` (`gameId`, preço 0) ou `HELP` (chamado de monitor, preço 0, `gameId` opcional). Nome e preço são gravados no momento do pedido. Sem comanda → 400. Com `clientId` (até 64 caracteres), reenviar o mesmo pedido devolve o que já foi criado, sem avisar a equipe de novo. |
 | `DELETE /orders/:id` | Cliente cancela enquanto o pedido estiver PENDING. |
 
 **Status do pedido:** `PENDING → PREPARING → DONE`, ou `CANCELED` (exige motivo) a partir de PENDING/PREPARING. DONE e CANCELED são finais. Duas pessoas da equipe mudando o mesmo pedido ao mesmo tempo → a segunda recebe 409.
@@ -543,7 +545,7 @@ Prefixo: `mipo://` (config em `navigation/linking.ts`).
 | `presence:watch` / `presence:unwatch` | cliente → servidor (ack) | `{userId}`; devolve `{online, lastSeenAt}` quando permitido |
 | `presence:update` | servidor → `presence:<id>` | `{userId, online, lastSeenAt}` |
 
-**Namespace raiz** (`src/notifications/notifications.gateway.ts`), salas `user:<id>` e `staff` (WAITER e ADMIN):
+**Namespace raiz** (`src/notifications/notifications.gateway.ts`), salas `user:<id>` e `staff` (WAITER e ADMIN; trocar o papel de alguém ajusta a sala na hora). Banir ou excluir a conta derruba os sockets da pessoa nos dois namespaces; sair ou ser removido de um chat tira da sala `chat:<id>`:
 
 | Evento | Destino | Efeito no app |
 |---|---|---|

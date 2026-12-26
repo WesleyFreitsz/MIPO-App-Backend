@@ -17,8 +17,8 @@ export enum ChatMemberRole {
 }
 
 @Entity('chat_members')
+@Index('UQ_chat_members_chat_user', ['chatId', 'userId'], { unique: true })
 @Index(['userId', 'chatId'])
-@Index(['chatId'])
 export class ChatMember {
   @PrimaryGeneratedColumn('uuid')
   id: string;

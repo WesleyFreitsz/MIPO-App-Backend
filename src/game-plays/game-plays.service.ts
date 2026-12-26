@@ -13,6 +13,7 @@ import {
   FriendshipStatus,
 } from 'src/friends/entities/friendship.entity';
 import { User } from 'src/users/entities/user.entity';
+import { publicUser } from 'src/users/public-user';
 import { NotificationsService } from 'src/notifications/notifications.service';
 import { currentMonthlyPeriod } from 'src/monthly-games/monthly-games.ranking';
 import { GamePlay, GamePlaySource } from './entities/game-play.entity';
@@ -38,16 +39,6 @@ interface OrderItemPlay {
   gameId: string;
   userId: string;
   playedAt: Date;
-}
-
-function publicUser(user: User | null | undefined) {
-  if (!user) return null;
-  return {
-    id: user.id,
-    name: user.name,
-    nickname: user.nickname,
-    avatarUrl: user.avatarUrl,
-  };
 }
 
 @Injectable()

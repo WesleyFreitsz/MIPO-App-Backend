@@ -46,6 +46,8 @@ Todos são idempotentes (podem rodar de novo sem erro). Rode **um arquivo por ve
 | 11 | `social-loja-procuro.sql` | Procuro jogadores. |
 | 12 | `conformidade.sql` | Data de nascimento, aceite de termos, `showLastSeen`, tipo de denúncia, `age` passa a aceitar nulo. **Obrigatório antes do backend novo** (sem ele o cadastro quebra). |
 
+Falta um arquivo que **não** entra nessa ordem nem no `db-tools.js migrate`: `integridade.sql`. Ele tem duas partes. A primeira só lista duplicados (vínculos de chat, e-mails que diferem por maiúsculas, conversas privadas repetidas ou com terceiros, avatares em base64). A segunda cria os índices únicos `UQ_chat_members_chat_user` e `UQ_user_email_lower`, e falha sem mudar nada se ainda houver duplicado. O backend funciona antes e depois dele, então dá para subir o código primeiro e limpar com calma.
+
 Com `psql`, cada arquivo roda em autocommit por padrão:
 
 ```bash

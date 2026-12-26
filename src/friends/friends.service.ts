@@ -9,9 +9,18 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Friendship, FriendshipStatus } from './entities/friendship.entity';
 import { User } from '../users/entities/user.entity';
+import { publicUser } from '../users/public-user';
 import { CreateFriendshipDto } from './dto/create-friendship.dto';
 import { NotificationsService } from '../notifications/notifications.service'; // <--- IMPORTADO
 import { AchievementsService } from 'src/achievements/achievements.service';
+
+function presentFriendship(friendship: Friendship) {
+  return {
+    ...friendship,
+    user: publicUser(friendship.user),
+    friend: publicUser(friendship.friend),
+  };
+}
 
 @Injectable()
 export class FriendsService {
@@ -83,7 +92,7 @@ export class FriendsService {
               { userId: userId }, // Navegar para o seu perfil
             );
           }
-          return saved;
+          return presentFriendship(saved);
         } else {
           throw new ConflictException(
             'Solicitação de amizade já foi enviada para este usuário',
@@ -115,7 +124,7 @@ export class FriendsService {
       );
     }
 
-    return savedFriendship;
+    return presentFriendship(savedFriendship);
   }
 
   async acceptFriendRequest(userId: string, friendshipId: string) {
@@ -165,7 +174,7 @@ export class FriendsService {
       );
     }
 
-    return saved;
+    return presentFriendship(saved);
   }
 
   /**
@@ -241,7 +250,7 @@ export class FriendsService {
     });
 
     const friends = friendships.map((f) =>
-      f.userId === userId ? f.friend : f.user,
+      publicUser(f.userId === userId ? f.friend : f.user),
     );
 
     return { data: friends, total, skip, take };
@@ -263,10 +272,7 @@ export class FriendsService {
     const requests = friendships.map((f) => ({
       id: f.id,
       fromUser: {
-        id: f.user.id,
-        name: f.user.name,
-        nickname: f.user.nickname,
-        avatarUrl: f.user.avatarUrl,
+        ...publicUser(f.user),
         city: f.user.city,
       },
       createdAt: f.createdAt,
@@ -282,6 +288,7 @@ export class FriendsService {
     // Filtra usuários que já são amigos ou possuem pedidos pendentes
     const [availableUsers, total] = await this.usersRepository
       .createQueryBuilder('u')
+      .select(['u.id', 'u.name', 'u.nickname', 'u.avatarUrl'])
       .where('u.id != :userId', { userId })
       .andWhere('u.banned = false')
       .andWhere(
@@ -367,12 +374,7 @@ export class FriendsService {
       order: { createdAt: 'DESC' },
     });
     return {
-      data: blocks.map((block) => ({
-        id: block.friend.id,
-        name: block.friend.name,
-        nickname: block.friend.nickname,
-        avatarUrl: block.friend.avatarUrl,
-      })),
+      data: blocks.map((block) => publicUser(block.friend)),
     };
   }
 
@@ -398,7 +400,7 @@ export class FriendsService {
     });
 
     if (existing?.status === FriendshipStatus.BLOCKED) {
-      if (existing.userId === userId) return existing;
+      if (existing.userId === userId) return presentFriendship(existing);
       throw new ConflictException('Não é possível bloquear este usuário');
     }
 
@@ -411,6 +413,6 @@ export class FriendsService {
       friendId: targetUserId,
       status: FriendshipStatus.BLOCKED,
     });
-    return this.friendshipRepository.save(friendship);
+    return presentFriendship(await this.friendshipRepository.save(friendship));
   }
 }

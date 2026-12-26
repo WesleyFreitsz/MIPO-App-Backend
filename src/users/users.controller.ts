@@ -102,7 +102,7 @@ export class UsersController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SetBannedDto,
   ) {
-    return this.usersService.setBanned(admin.userId, id, dto.banned ?? true);
+    return this.usersService.setBanned(admin, id, dto.banned ?? true);
   }
 
   @Patch(':id/role')

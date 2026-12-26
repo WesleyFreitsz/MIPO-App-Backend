@@ -6,7 +6,7 @@ import {
   Body,
   UseGuards,
 } from '@nestjs/common';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -23,8 +23,9 @@ import type { AuthenticatedUser } from './authenticated-user.interface';
 
 const ONE_MINUTE_MS = 60_000;
 
+// Por IP: contar pela sessão deixaria trocar o cabeçalho Authorization para zerar o limite.
 @Controller('auth')
-@UseGuards(ThrottlerGuard)
+@Throttle({ default: { getTracker: (req) => String(req.ip) } })
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 

@@ -12,6 +12,9 @@ import { ChatMessage } from './entities/chat-message.entity';
 import { ChatMessageReaction } from './entities/chat-message-reaction.entity';
 import { isUniqueViolation } from 'src/common/database-errors';
 import { User } from '../users/entities/user.entity';
+import { publicUser } from '../users/public-user';
+import { NotificationsGateway } from '../notifications/notifications.gateway';
+import { findBlockedUserIds } from '../friends/blocked-user-ids';
 import {
   Friendship,
   FriendshipStatus,
@@ -22,6 +25,8 @@ import { SendMessageDto } from './dto/send-message.dto';
 import { AddMembersDto } from './dto/add-members.dto';
 
 import { assertAllowedContent } from 'src/common/content-filter';
+
+export type PresentedMessage = Awaited<ReturnType<ChatsService['loadMessage']>>;
 
 @Injectable()
 export class ChatsService {
@@ -38,6 +43,7 @@ export class ChatsService {
     private friendshipRepository: Repository<Friendship>,
     @InjectRepository(ChatMessageReaction)
     private reactionRepository: Repository<ChatMessageReaction>,
+    private notificationsGateway: NotificationsGateway,
   ) {}
 
   async assertMember(chatId: string, userId: string) {
@@ -87,6 +93,27 @@ export class ChatsService {
     );
   }
 
+  private async assertCanWrite(
+    chat: Pick<Chat, 'type'>,
+    memberIds: string[],
+    userId: string,
+  ) {
+    if (!memberIds.includes(userId)) {
+      throw new ForbiddenException('Você não é membro deste chat');
+    }
+    if (
+      chat.type === ChatType.PRIVATE &&
+      (await this.isBlockedBetween(
+        userId,
+        memberIds.filter((id) => id !== userId),
+      ))
+    ) {
+      throw new ForbiddenException(
+        'Não é possível enviar mensagens para este usuário.',
+      );
+    }
+  }
+
   private async isBlockedBetween(userId: string, otherUserIds: string[]) {
     if (otherUserIds.length === 0) return false;
     return this.friendshipRepository.exists({
@@ -111,16 +138,22 @@ export class ChatsService {
       relations: ['user', 'replyTo', 'replyTo.user', 'reactions'],
     });
     if (!message) throw new NotFoundException('Mensagem não encontrada');
-    return this.hideDeletedContent(message);
+    return this.presentMessage(message);
   }
 
-  private hideDeletedContent(message: ChatMessage): ChatMessage {
-    const replyTo = message.replyTo?.isDeleted
-      ? { ...message.replyTo, content: '', imageUrl: null }
-      : message.replyTo;
-    return message.isDeleted
-      ? { ...message, content: '', imageUrl: null, replyTo }
-      : { ...message, replyTo };
+  private presentMessage(message: ChatMessage) {
+    return {
+      ...this.hideDeletedContent(message),
+      replyTo: message.replyTo && this.hideDeletedContent(message.replyTo),
+    };
+  }
+
+  private hideDeletedContent(message: ChatMessage) {
+    return {
+      ...message,
+      ...(message.isDeleted && { content: '', imageUrl: null }),
+      user: publicUser(message.user),
+    };
   }
 
   /**
@@ -132,47 +165,68 @@ export class ChatsService {
     type: ChatType = ChatType.GROUP,
   ) {
     assertAllowedContent(dto.name, dto.description);
-    const chat = this.chatRepository.create({
-      name: dto.name,
-      description: dto.description ?? null,
-      imageUrl: dto.imageUrl ?? null,
-      type,
-      createdByUserId: userId,
-    });
+    const chatId = await this.chatRepository.manager.transaction(
+      async (manager) => {
+        const chat = await manager.save(
+          manager.create(Chat, {
+            name: dto.name,
+            description: dto.description ?? null,
+            imageUrl: dto.imageUrl ?? null,
+            type,
+            createdByUserId: userId,
+          }),
+        );
+        // Adiciona o criador como membro admin do grupo
+        await manager.save(
+          manager.create(ChatMember, {
+            chatId: chat.id,
+            userId,
+            role: ChatMemberRole.ADMIN,
+          }),
+        );
+        return chat.id;
+      },
+    );
 
-    const savedChat = await this.chatRepository.save(chat);
-
-    // Adiciona o criador como membro admin do grupo
-    const member = this.memberRepository.create({
-      chatId: savedChat.id,
-      userId,
-      role: ChatMemberRole.ADMIN,
-    });
-
-    await this.memberRepository.save(member);
-
-    return this.getChatDetails(savedChat.id);
+    return this.getChatDetails(chatId, userId);
   }
 
   async getChatDetailsForMember(chatId: string, userId: string) {
     await this.assertMember(chatId, userId);
-    return this.getChatDetails(chatId);
+    return this.getChatDetails(chatId, userId);
   }
 
   /**
    * Obter detalhes de um chat
    */
-  async getChatDetails(chatId: string) {
-    const chat = await this.chatRepository.findOne({
-      where: { id: chatId },
-      relations: ['members', 'members.user'],
-    });
+  private async getChatDetails(chatId: string, viewerId: string) {
+    const [chat, blockedIds] = await Promise.all([
+      this.chatRepository.findOne({
+        where: { id: chatId },
+        relations: ['members', 'members.user'],
+      }),
+      findBlockedUserIds(this.friendshipRepository, viewerId),
+    ]);
 
     if (!chat) {
       throw new NotFoundException('Chat não encontrado');
     }
 
-    return chat;
+    return this.presentChat(chat, blockedIds);
+  }
+
+  private presentChat(chat: Chat, blockedIds: Set<string>) {
+    return {
+      ...chat,
+      members: chat.members.map((member) => ({
+        ...member,
+        lastSeenAt:
+          member.user.showLastSeen && !blockedIds.has(member.userId)
+            ? member.lastSeenAt
+            : null,
+        user: publicUser(member.user),
+      })),
+    };
   }
 
   /**
@@ -202,14 +256,17 @@ export class ChatsService {
       .take(take)
       .getManyAndCount();
 
-    const unreadByChat = await this.countUnreadByChat(
-      chats.map((chat) => chat.id),
-      userId,
-    );
+    const [unreadByChat, blockedIds] = await Promise.all([
+      this.countUnreadByChat(
+        chats.map((chat) => chat.id),
+        userId,
+      ),
+      findBlockedUserIds(this.friendshipRepository, userId),
+    ]);
 
     const chatsWithDetails = chats.map((chat) => {
       return {
-        ...chat,
+        ...this.presentChat(chat, blockedIds),
         lastMessage: chat.lastMessage
           ? this.hideDeletedContent(chat.lastMessage)
           : chat.lastMessage,
@@ -265,11 +322,18 @@ export class ChatsService {
         'Você não tem permissão para adicionar membros',
       );
     }
+    if (chat.type !== ChatType.GROUP) {
+      throw new BadRequestException('Só é possível adicionar pessoas a grupos');
+    }
 
     // Filtra amigos que já estão no chat para não dar conflito
     const existingMemberIds = chat.members.map((m) => m.userId);
+    const blockedIds = await findBlockedUserIds(
+      this.friendshipRepository,
+      userId,
+    );
     const newMembersIds = dto.memberIds.filter(
-      (id) => !existingMemberIds.includes(id),
+      (id) => !existingMemberIds.includes(id) && !blockedIds.has(id),
     );
 
     const existingUsers =
@@ -282,17 +346,21 @@ export class ChatsService {
     const validMemberIds = existingUsers.map((u) => u.id);
 
     if (validMemberIds.length > 0) {
-      const newMembers = validMemberIds.map((memberId) =>
-        this.memberRepository.create({
-          chatId,
-          userId: memberId,
-          role: ChatMemberRole.MEMBER,
-        }),
-      );
-      await this.memberRepository.save(newMembers);
+      await this.memberRepository
+        .createQueryBuilder()
+        .insert()
+        .values(
+          validMemberIds.map((memberId) => ({
+            chatId,
+            userId: memberId,
+            role: ChatMemberRole.MEMBER,
+          })),
+        )
+        .orIgnore()
+        .execute();
     }
 
-    return this.getChatDetails(chatId);
+    return this.getChatDetails(chatId, userId);
   }
 
   /**
@@ -345,15 +413,14 @@ export class ChatsService {
       );
     }
 
-    const member = await this.memberRepository.findOne({
-      where: { chatId, userId: memberId },
+    const removed = await this.memberRepository.delete({
+      chatId,
+      userId: memberId,
     });
-
-    if (!member) {
+    if (!removed.affected) {
       throw new NotFoundException('Membro não encontrado');
     }
-
-    await this.memberRepository.remove(member);
+    this.notificationsGateway.removeFromChatRoom(chatId, memberId);
 
     return { message: 'Membro removido com sucesso' };
   }
@@ -385,23 +452,9 @@ export class ChatsService {
     if (!chat) throw new NotFoundException('Chat não encontrado');
 
     const memberIds = members.map((m) => m.userId);
-    if (!memberIds.includes(userId)) {
-      throw new ForbiddenException('Você não é membro deste chat');
-    }
+    await this.assertCanWrite(chat, memberIds, userId);
     if (dto.replyToId && !replyTo) {
       throw new BadRequestException('Mensagem respondida não encontrada');
-    }
-
-    if (
-      chat.type === ChatType.PRIVATE &&
-      (await this.isBlockedBetween(
-        userId,
-        memberIds.filter((id) => id !== userId),
-      ))
-    ) {
-      throw new ForbiddenException(
-        'Não é possível enviar mensagens para este usuário.',
-      );
     }
 
     const alreadySaved = await this.findByClientId(userId, dto.clientId);
@@ -481,7 +534,7 @@ export class ChatsService {
     const hasMore = messages.length > take;
     const page = messages
       .slice(0, take)
-      .map((message) => this.hideDeletedContent(message));
+      .map((message) => this.presentMessage(message));
 
     return {
       data: page,
@@ -533,45 +586,61 @@ export class ChatsService {
       );
     }
 
-    const existingChat = await this.chatRepository
-      .createQueryBuilder('chat')
-      .where('chat.type = :type', { type: ChatType.PRIVATE })
-      .innerJoin('chat.members', 'member1', 'member1.userId = :userId', {
-        userId,
-      })
-      .innerJoin('chat.members', 'member2', 'member2.userId = :targetUserId', {
-        targetUserId,
-      })
-      .getOne();
+    const chatId = await this.chatRepository.manager.transaction(
+      async (manager) => {
+        // Toque duplo: a segunda chamada espera aqui e encontra a conversa já criada.
+        await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          [userId, targetUserId].sort().join(':'),
+        ]);
 
-    if (existingChat) {
-      return this.getChatDetails(existingChat.id);
-    }
+        const existingChat = await manager
+          .createQueryBuilder(Chat, 'chat')
+          .innerJoin('chat.members', 'member1', 'member1.userId = :userId', {
+            userId,
+          })
+          .innerJoin(
+            'chat.members',
+            'member2',
+            'member2.userId = :targetUserId',
+            { targetUserId },
+          )
+          .where('chat.type = :type', { type: ChatType.PRIVATE })
+          // Conversas antigas podem ter um terceiro ou estar repetidas.
+          .andWhere(
+            `NOT EXISTS (
+              SELECT 1 FROM chat_members other
+              WHERE other."chatId" = chat.id
+                AND other."userId" NOT IN (:userId, :targetUserId)
+            )`,
+          )
+          .orderBy('chat.updatedAt', 'DESC')
+          .getOne();
+        if (existingChat) return existingChat.id;
 
-    const chat = this.chatRepository.create({
-      type: ChatType.PRIVATE,
-      name: user.nickname || user.name,
-      createdByUserId: userId,
-    });
+        const chat = await manager.save(
+          manager.create(Chat, {
+            type: ChatType.PRIVATE,
+            name: user.nickname || user.name,
+            createdByUserId: userId,
+          }),
+        );
+        await manager.save([
+          manager.create(ChatMember, {
+            chatId: chat.id,
+            userId,
+            role: ChatMemberRole.ADMIN,
+          }),
+          manager.create(ChatMember, {
+            chatId: chat.id,
+            userId: targetUserId,
+            role: ChatMemberRole.MEMBER,
+          }),
+        ]);
+        return chat.id;
+      },
+    );
 
-    const savedChat = await this.chatRepository.save(chat);
-
-    const members = [
-      this.memberRepository.create({
-        chatId: savedChat.id,
-        userId,
-        role: ChatMemberRole.ADMIN,
-      }),
-      this.memberRepository.create({
-        chatId: savedChat.id,
-        userId: targetUserId,
-        role: ChatMemberRole.MEMBER,
-      }),
-    ];
-
-    await this.memberRepository.save(members);
-
-    return this.getChatDetails(savedChat.id);
+    return this.getChatDetails(chatId, userId);
   }
 
   /**
@@ -616,7 +685,7 @@ export class ChatsService {
     if (data.imageUrl !== undefined) chat.imageUrl = data.imageUrl;
 
     await this.chatRepository.save(chat);
-    return this.getChatDetails(chatId);
+    return this.getChatDetails(chatId, userId);
   }
 
   /**
@@ -636,7 +705,8 @@ export class ChatsService {
     const wasAdmin = member.role === ChatMemberRole.ADMIN;
 
     // 2. Remove o membro do chat
-    await this.memberRepository.remove(member);
+    await this.memberRepository.delete({ chatId, userId });
+    this.notificationsGateway.removeFromChatRoom(chatId, userId);
 
     // 3. Busca quem sobrou no chat ordenando do mais antigo para o mais novo
     const remainingMembers = await this.memberRepository.find({
@@ -682,6 +752,7 @@ export class ChatsService {
     assertAllowedContent(newText);
     const message = await this.messageRepository.findOne({
       where: { id: messageId },
+      relations: ['chat', 'chat.members'],
     });
     if (!message) throw new NotFoundException('Mensagem não encontrada');
     if (message.userId !== userId) {
@@ -690,6 +761,11 @@ export class ChatsService {
     if (message.isDeleted) {
       throw new BadRequestException('Mensagem apagada não pode ser editada');
     }
+    await this.assertCanWrite(
+      message.chat,
+      message.chat.members.map((member) => member.userId),
+      userId,
+    );
 
     await this.messageRepository.update(messageId, {
       content: newText,
@@ -721,10 +797,14 @@ export class ChatsService {
   async toggleReaction(messageId: string, userId: string, emoji: string) {
     const message = await this.messageRepository.findOne({
       where: { id: messageId },
-      select: { id: true, chatId: true, isDeleted: true },
+      relations: ['chat', 'chat.members'],
     });
     if (!message) throw new NotFoundException('Mensagem não encontrada');
-    await this.assertMember(message.chatId, userId);
+    await this.assertCanWrite(
+      message.chat,
+      message.chat.members.map((member) => member.userId),
+      userId,
+    );
     if (message.isDeleted) {
       throw new BadRequestException('Mensagem apagada não aceita reações');
     }
